@@ -476,6 +476,8 @@ Railway → **Deployments** → click any successful past deployment → **Redep
 
 Or, in Git: `git revert <bad-commit>` → `git push origin main`. Railway picks it up.
 
+**Dated search only (keep everything else):** set `RAG_DATED_SEARCH=off` → redeploy (about 2 minutes). The editor's date fields disappear on the next panel open, saved dates are ignored and dropped at the guest's next change, and stays are searched without dates ("pick your dates on the stay page"). Nothing to clean up.
+
 **AI drafting only (keep the filters):** set `RAG_AI_DRAFT=off` in Railway → the service redeploys (about 2 minutes). Typed messages then get "Use the filter buttons to set your search."; filters, chips and stay cards keep working with zero model calls. Do not use the admin AI switch for this: it closes the whole AI tab, filters included. To pause spending without a redeploy, removing credit or setting a spend limit in the Anthropic Console has the same effect within one typed message (drafting rests 10 minutes at a time and answers "use the filter buttons").
 
 ---

@@ -234,6 +234,7 @@ Browser navigation to `https://chat.majesticescape.in/` returns a 307 redirect t
 | Need | Where |
 |---|---|
 | Roll back a bad deploy | Railway → **Deployments** → click any past green build → **Redeploy** |
+| Turn off dated search only (filters and drafting keep working) | Railway variable `RAG_DATED_SEARCH=off` (redeploys, ~2 min). Saved dates are ignored, nothing to clean up |
 | Turn off AI drafting only (filters keep working) | Railway variable `RAG_AI_DRAFT=off` (redeploys, ~2 min). Not the admin AI switch: that closes the filters too |
 | Drafting says "use the filter buttons" to everyone | Logs: `[llm] anthropic:claude-haiku-5-5: … paused 10 min` = Anthropic credit or spend limit; refill, and drafting resumes by itself after the pause |
 | AI spend for a day | `ai_usage` row `_id: "<India date>"`: `attempts` (reserved against the cap, failed calls included), `calls` (answered, so billed, usable or not), `tokensIn`, `tokensOut`, `cacheRead`, `cacheWrite` (Haiku 5.5: $0.10 / $0.50 per million; cache read 0.1x, write 1.25x of input) |

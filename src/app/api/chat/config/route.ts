@@ -15,7 +15,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { isAiEnabled } from "@/lib/aiToggle";
 import { getFeatureFlags } from "@/lib/featureToggles";
-import { aiDraftEnabled, canaryPercent, chatIdentity, pilotLive, pipelineMode, searchMode } from "@/lib/rag/runtime";
+import { aiDraftEnabled, canaryPercent, chatIdentity, datedSearchEnabled, pilotLive, pipelineMode, searchMode } from "@/lib/rag/runtime";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -33,7 +33,8 @@ export async function GET(req: NextRequest) {
   const live = identified ? pilotLive(chatIdentity(req.headers, guest)) : pipelineMode() === "v2" && canaryPercent() >= 100;
   const searchControls = live && searchMode() === "filters";
   return NextResponse.json(
-    { aiEnabled, supportEnabled: flags.support, messagingEnabled: flags.messaging, searchControls, aiDraft: searchControls && aiDraftEnabled() },
+    // datedSearch: the editor offers check-in / check-out (RAG_DATED_SEARCH); off, dates are picked on the stay page.
+    { aiEnabled, supportEnabled: flags.support, messagingEnabled: flags.messaging, searchControls, aiDraft: searchControls && aiDraftEnabled(), datedSearch: searchControls && datedSearchEnabled() },
     // no-store so an ops flip reaches open browsers within the module's own
     // cache TTL rather than sitting behind a CDN/browser cache.
     { headers: { "Cache-Control": "no-store" } }

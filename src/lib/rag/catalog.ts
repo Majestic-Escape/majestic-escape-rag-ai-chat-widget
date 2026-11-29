@@ -72,7 +72,8 @@ interface Page {
 
 /** Anything that is not exactly the contract is a failure — never an empty result. */
 export function parsePage(status: number, body: unknown): Page | string {
-  if (status !== 200) return `http ${status}`;
+  // server.me answers 503 AVAILABILITY_UNVERIFIED when a dated search could not check availability
+  if (status !== 200) return (body as { code?: unknown } | null)?.code === "AVAILABILITY_UNVERIFIED" ? "availability_unverified" : `http ${status}`;
   if (!body || typeof body !== "object") return "body is not an object";
   const b = body as { data?: unknown; pagination?: { totalCount?: unknown }; search?: { mode?: unknown; place?: unknown; corrected?: unknown } };
   if (!Array.isArray(b.data)) return "data is not an array";

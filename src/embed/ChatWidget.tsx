@@ -1241,6 +1241,8 @@ export const ChatWidget: React.FC = () => {
   // the sign-in token the config was read for (null = a guest)
   const [configFor, setConfigFor] = useState<string | null>(() => getAuthToken());
   const [aiDraft, setAiDraft] = useState(false);
+  // Dated search (config `datedSearch`): the editor offers check-in / check-out; off, dates are picked on the stay page.
+  const [datedSearch, setDatedSearch] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
   const [editorDraft, setEditorDraft] = useState<{ msgId: string; lines: Draft["lines"] } | null>(null);
   const editorReturnRef = useRef<HTMLElement | null>(null);
@@ -1508,6 +1510,7 @@ export const ChatWidget: React.FC = () => {
           setSupportEnabled(data?.supportEnabled !== false);
           setSearchControls(data?.searchControls === true);
           setAiDraft(data?.aiDraft === true);
+          setDatedSearch(data?.datedSearch === true);
           setAiEnabled(data?.aiEnabled === true);
         }
       } catch {
@@ -2108,6 +2111,7 @@ export const ChatWidget: React.FC = () => {
             onReset={() => applyOp({ reset: true }, "Clear all filters")}
             onClose={() => { setEditorOpen(false); setEditorDraft(null); }}
             draftLines={editorDraft?.lines ?? null}
+            dates={datedSearch}
           />
         )}
 
@@ -2317,10 +2321,10 @@ export const ChatWidget: React.FC = () => {
                 className="flex items-center justify-center gap-2 bg-primaryGreen hover:bg-brightGreen text-white text-sm font-semibold px-4 py-3 rounded-xl transition-colors shadow-sm"
               >
                 <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />
-                Set your search: place, guests, budget, amenities
+                {datedSearch ? "Set your search: place, dates, guests, budget" : "Set your search: place, guests, budget, amenities"}
               </button>
               <p className="text-xs text-gray-500 ml-1">
-                {aiDraft ? "Or describe your stay below; I'll show what I understood before changing anything." : "Prices are per night before taxes; pick your dates on the stay page."}
+                {aiDraft ? "Or describe your stay below; I'll show what I understood before changing anything." : datedSearch ? "Prices are per night before taxes; add dates to see what's free." : "Prices are per night before taxes; pick your dates on the stay page."}
               </p>
             </div>
           )}

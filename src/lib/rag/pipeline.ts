@@ -9,7 +9,7 @@
 // one at a time, in order.
 
 import { fetchCandidates, type CatalogDeps, type CatalogQuery, type CatalogResult } from "./catalog";
-import { istToday } from "./dates";
+import { dateProblem, istToday } from "./dates";
 import { applyGuards } from "./guards";
 import { redactForModel } from "./numbers";
 import { inquire } from "./inquire";
@@ -186,6 +186,15 @@ export async function handleTurn(input: TurnInput, deps: PipelineDeps, signal: A
     return finish(fixed("not_processed", FIXED.not_processed));
   }
   if (chip && typeof chip !== "string" && (chip.unset.length > 0 || chip.remove.length > 0 || Object.keys(chip.set).length > 0 || chip.unsupported.length > 0 || chip.soft.length > 0 || chip.reset)) {
+    // A button's dates get the checks a typed message's dates get (crossCheck): a past, reversed, impossible or
+    // half pair is refused and the search stays as it was. Unchecked, a reversed pair made the site's search
+    // ignore the dates and the cards were still labelled available.
+    const merged = dated && (chip.set.checkIn !== undefined || chip.set.checkOut !== undefined) ? applyDelta(state, chip) : null;
+    const dateIssue = merged ? dateProblem(merged.checkIn, merged.checkOut, today) : null;
+    if (dateIssue) {
+      log.why = `dates_${dateIssue}`;
+      return finish(fixed("clarify", clarifyReply(`dates_${dateIssue}`), pending));
+    }
     proposal = chip;
     state = undated(applyDelta(state, chip));
     log.intent = "search";
@@ -328,6 +337,7 @@ export async function handleTurn(input: TurnInput, deps: PipelineDeps, signal: A
       if (!dated && (p.set.checkIn || p.set.checkOut || p.nights)) notes.push("dates are picked on the stay page.");
       for (const u of p.unsupported) notes.push(`listings can't confirm "${u}"; you'll be asked before such stays are shown.`);
       const next = undated(applyDelta(state, p));
+      if (dated && next.nights && !(next.checkIn && next.checkOut)) notes.push("a length of stay is not a date: set check-in and check-out in the filters.");
       const draft = draftOf(input.message, state, next, p.reset, notes, today);
       await commit(state, null);
       return finish({ text: draftText(draft), cards: [], outcome: "draft", pending: null, draft });
