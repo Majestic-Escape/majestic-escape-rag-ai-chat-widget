@@ -295,7 +295,7 @@ const PropertyCarousel: React.FC<{
         aria-label="Suggested stays"
         tabIndex={0}
         onKeyDown={onKeyDown}
-        className="flex gap-3 overflow-x-auto snap-x snap-mandatory scroll-smooth pb-3 pr-2 outline-none focus-visible:ring-2 focus-visible:ring-primaryGreen rounded-xl [scrollbar-width:thin] [scrollbar-color:rgba(54,98,31,0.25)_transparent] [&::-webkit-scrollbar]:h-1 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:bg-primaryGreen/20 [&::-webkit-scrollbar-thumb]:rounded-full"
+        className="flex gap-3 overflow-x-auto snap-x snap-mandatory scroll-smooth pt-1 pb-3 pr-2 outline-none focus-visible:ring-2 focus-visible:ring-primaryGreen rounded-xl [scrollbar-width:thin] [scrollbar-color:rgba(54,98,31,0.25)_transparent] [&::-webkit-scrollbar]:h-1 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:bg-primaryGreen/20 [&::-webkit-scrollbar-thumb]:rounded-full"
         style={{ perspective: "1000px" }}
       >
         {properties.map((p, i) => (
