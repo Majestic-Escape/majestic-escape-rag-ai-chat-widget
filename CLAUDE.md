@@ -170,8 +170,9 @@ money. Three things make it real rather than cosmetic:
    enough that a refactor could merge them and silently leave billing on during a
    Mongo outage. `npm run verify:ai-toggle` asserts all three — run it after any
    edit to that file.
-3. **Client-side is UX only.** `ChatWidget` hides the AI tab, drops the segmented
-   control when no tab remains (a lone tab still shows — see `showModeTabs`),
+3. **Client-side is UX only.** `ChatWidget` hides the AI tab, shows the AI /
+   Support switch only when both are available (then in the header row, in the
+   title's place; see `showModeTabs` and "The panel layout" below),
    filters AI-routing tiles out of the menu
    drawer, and — because Support requires login — shows a sign-in CTA for
    anonymous visitors rather than an empty panel. None of it is trusted; a forged
@@ -397,6 +398,15 @@ Three pieces in `src/embed/ChatWidget.tsx` work together on `<lg` viewports and 
 All three are gated by `matchMedia("(max-width: 1023px)")` so desktop is untouched. The backdrop covers `inset-0` on every viewport and is transparent on desktop (`lg:bg-transparent lg:backdrop-blur-none`) so click-outside-to-close works everywhere — don't add `lg:hidden` back to it.
 
 When the message list changes height (keyboard, header folding, the agent's "is typing…" row), a reader **following along** — within `FOLLOWING_PX` of the end, per `fromBottomRef` — stays at the end, so the latest message sits just above the field; a reader **reading back** is left where they are (bottom-anchoring them nudged the text on every typing-indicator toggle). A `ResizeObserver` does it after layout, before paint; the scroll-to-end on new messages is a layout effect for the same reason (no frame of a fresh history shown from its top). Scroll the list element itself — `scrollIntoView` can pan the whole page on iOS. Browser scroll adjustments during a resize (WebKit clamps before the observer runs) are ignored by the height check in `onMessagesScroll`; don't remove it.
+
+### The panel layout gives the conversation the room (2026-11-29)
+
+The owner asked for WhatsApp-like room for messages: the panel had a 113 px header + tab strip, an 8 px inset card on phones, and a lone "AI Assistant" tab for every anonymous visitor. Now:
+
+- **Phones (< 640 px) are edge to edge at rest too** (`max-sm:` on the panel: `left-0 right-0 top-[var(--mc-vvtop)] h-[var(--mc-vvh)]`, no radius, safe-area left/right), the same box the typing layout already used; the header takes `env(safe-area-inset-top)` and the message box `env(safe-area-inset-bottom)` at rest (the keyboard covers that edge while typing). Tablets keep the 8 px inset card, desktop the 400 x 760 card.
+- **One header row.** The AI / Support switch shows only when both are available (`showModeTabs`: signed in, AI on, Support on) and then sits in the header row in the title's place, with the status line under it (hidden while typing). The title stays in the DOM as `sr-only` — the dialog is labelled by `#mc-chat-title`. With one mode, the row is avatar + title + status, as before. The switch is two `aria-pressed` buttons in a `role="group"` labelled "Chat with".
+- Touch targets: menu / close are 44 px on touch screens (`[@media(pointer:coarse)]`, **px, not rem** — the host's root font is 15 px, so `h-11` came out 41 px), `w-9 h-9` with a mouse. A −4 px vertical margin lets the 44 px buttons reach into the header padding; without it they set the row height and the typing header grew past the old 54 px.
+- Measured at 390 x 844 (`user.website` tests `compare/chat-layout.cjs`, Chromium): header 114 → 54 px (77 with the switch), message list 609 → 698 px (74 → 83 % of the panel), one more message in view; typing header 54 → 50 px (53 with the switch). Pixel 7 emulator, Chrome, real Gboard (`compare/chat-device.cjs`): message list 573 → 647 px at rest (624 with the switch), 357 → 361 px with the keyboard up (359 with the switch), message box 8 px above the keyboard.
 
 ### The message box is never `disabled`, and open/close never flickers
 

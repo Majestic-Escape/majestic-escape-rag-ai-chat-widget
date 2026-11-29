@@ -1300,15 +1300,13 @@ export const ChatWidget: React.FC = () => {
   const needsLoginForSupport = configResolved && !aiAvailable && !isLoggedIn && supportEnabled;
   // Both surfaces switched off: nothing to offer, so no launcher or panel at all.
   const widgetOff = configResolved && !aiAvailable && !supportEnabled;
-  // Render the segmented control whenever at least one tab exists. This
-  // deliberately preserves the original behaviour for every AI-on case: an
-  // anonymous visitor has always seen the bar with a lone "AI Assistant"
-  // button. Only the AI-off-and-anonymous case drops it entirely, because then
-  // there is genuinely nothing to switch between and the sign-in prompt covers
-  // the panel instead.
-  // Nothing renders in the tab row until the answer is in — otherwise the very
-  // frames this fix exists to remove would still show a lone "AI Assistant".
-  const showModeTabs = configResolved && (aiAvailable || supportAvailable);
+  // The AI / Support switch shows only when there are two things to switch
+  // between, and then it sits in the header row (owner, 2026-11-29: "the tabs
+  // consume space, take them above"). A lone "AI Assistant" bar for anonymous
+  // visitors, assistant-only or support-only took a whole row of the phone
+  // screen to say what the header already says. Nothing renders until the
+  // config answer is in, so no frame shows a switch that then disappears.
+  const showModeTabs = configResolved && aiAvailable && supportAvailable;
 
   // What the UI should actually render, as opposed to what `mode` state happens
   // to hold right now.
@@ -2025,6 +2023,49 @@ export const ChatWidget: React.FC = () => {
   // Hooks above must run unconditionally so this `return` stays after them.
   if (hidden || widgetOff) return null;
 
+  // Header text, shared by the one-mode title row and the two-mode switch row.
+  // Until the kill-switch answer is in, the header must not brand itself as the
+  // AI assistant — `mode` still defaults to "ai", so without this the title,
+  // sparkle icon and status all rendered "Majestic AI · Ready to assist" for the
+  // few frames before the config landed, even with the switch off.
+  const headerTitle = !configResolved
+    ? "Majestic Escape"
+    : effectiveMode === "ai"
+    ? "Majestic AI"
+    : support.assignedAdminName && support.status === "open"
+    ? `${support.assignedAdminName} is helping you`
+    : "Customer Support";
+  const headerStatusDot = !configResolved
+    ? "bg-gray-400"
+    : needsLoginForSupport
+    ? "bg-gray-400"
+    : showConnecting
+    ? "bg-amber-500"
+    : effectiveMode === "support" && support.status === "resolved"
+    ? "bg-gray-400"
+    : "bg-green-500";
+  // Without the sign-in branch this reads "Connecting…" forever for a
+  // signed-out visitor, because we deliberately never open a socket for them.
+  const headerStatus = !configResolved
+    ? "Loading…"
+    : needsLoginForSupport
+    ? "Sign in to start"
+    : effectiveMode === "ai"
+    ? "Ready to assist"
+    : showConnecting
+    ? "Connecting…"
+    : support.status === "resolved"
+    ? "Conversation closed"
+    : support.assignedAdminName
+    ? "Agent online"
+    : "Agents are online";
+  // With two modes the switch replaces the visible title, so the status line
+  // carries the agent's name instead ("Asha is helping you").
+  const switchRowStatus =
+    configResolved && effectiveMode === "support" && support.assignedAdminName && support.status === "open"
+      ? `${support.assignedAdminName} is helping you`
+      : headerStatus;
+
   return (
     <>
       {/* Backdrop — visible (semi-opaque) on mobile/tablet for the focused-
@@ -2079,6 +2120,9 @@ export const ChatWidget: React.FC = () => {
           group/panel fixed z-10
           left-2 right-2 top-[calc(var(--mc-vvtop,0px)+8px)]
           max-lg:h-[calc(var(--mc-vvh,100dvh)-16px)]
+          max-sm:left-0 max-sm:right-0 max-sm:top-[var(--mc-vvtop,0px)] max-sm:h-[var(--mc-vvh,100dvh)]
+          max-sm:rounded-none max-sm:border-transparent
+          max-sm:pl-[env(safe-area-inset-left)] max-sm:pr-[env(safe-area-inset-right)]
           data-[typing]:left-0 data-[typing]:right-0 data-[typing]:top-[var(--mc-vvtop,0px)]
           data-[typing]:max-lg:h-[var(--mc-vvh,100dvh)] data-[typing]:rounded-none data-[typing]:border-transparent
           data-[typing]:shadow-[0_120px_0_0_#fff]
@@ -2168,128 +2212,96 @@ export const ChatWidget: React.FC = () => {
           }}
         />
 
-        {/* Header — one row while typing (≈56px, as in WhatsApp) */}
-        <div className="bg-white border-b border-gray-100 pt-4 px-4 pb-0 flex flex-col shrink-0 group-data-[typing]/panel:pt-2">
-          <div className="flex items-center justify-between mb-4 group-data-[typing]/panel:mb-2">
-            <div className="flex items-center gap-2">
-              {/* Until the kill-switch answer is in, the header must not brand
-                  itself as the AI assistant — `mode` still defaults to "ai", so
-                  without this the title, sparkle icon and status all rendered
-                  "Majestic AI · Ready to assist" for the few frames before the
-                  config landed, even with the switch off. */}
+        {/* Header — one row (≈56px on a phone, as in WhatsApp). With two modes the
+            AI / Support switch takes the title's place in this row and the
+            title stays for screen readers (it labels the dialog). The status
+            line folds away while typing. */}
+        <div className="bg-white border-b border-gray-100 px-3 py-2 sm:px-4 sm:py-2.5 max-sm:pt-[max(0.5rem,env(safe-area-inset-top))] flex flex-col shrink-0 group-data-[typing]/panel:py-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              {/* Neutral until the kill-switch answer is in (see headerTitle). */}
               {configResolved && effectiveMode === "ai" ? (
                 // The launcher's mascot: says hello (twinkle + nod) each time the panel opens.
                 <span className="block w-8 h-8 shrink-0 rounded-full shadow-[0_2px_6px_rgba(70,60,170,0.25)] [--mc-orb-size:2rem]">
                   <Mascot active={isOpen} intro="hello" />
                 </span>
               ) : (
-                <div className="w-8 h-8 rounded-full bg-primaryGreen text-white flex items-center justify-center">
+                <div className="w-8 h-8 shrink-0 rounded-full bg-primaryGreen text-white flex items-center justify-center">
                   {!configResolved ? <MessageCircle className="w-4 h-4" /> : <Headset className="w-4 h-4" />}
                 </div>
               )}
-              <div>
-                <h3 id="mc-chat-title" className="font-semibold text-graphite text-[15px] leading-tight">
-                  {!configResolved
-                    ? "Majestic Escape"
-                    : effectiveMode === "ai"
-                    ? "Majestic AI"
-                    : support.assignedAdminName && support.status === "open"
-                    ? `${support.assignedAdminName} is helping you`
-                    : "Customer Support"}
-                </h3>
-                <p className="text-stone text-[11px] flex items-center gap-1 mt-0.5">
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      !configResolved
-                        ? "bg-gray-400"
-                        : needsLoginForSupport
-                        ? "bg-gray-400"
-                        : showConnecting
-                        ? "bg-amber-500"
-                        : effectiveMode === "support" && support.status === "resolved"
-                        ? "bg-gray-400"
-                        : "bg-green-500"
-                    }`}
-                  />
-                  {/* Without the sign-in branch this reads "Connecting…" forever
-                      for a signed-out visitor, because we deliberately never
-                      open a socket for them. */}
-                  {!configResolved
-                    ? "Loading…"
-                    : needsLoginForSupport
-                    ? "Sign in to start"
-                    : effectiveMode === "ai"
-                    ? "Ready to assist"
-                    : showConnecting
-                    ? "Connecting…"
-                    : support.status === "resolved"
-                    ? "Conversation closed"
-                    : support.assignedAdminName
-                    ? "Agent online"
-                    : "Agents are online"}
-                </p>
-              </div>
+              {showModeTabs ? (
+                <div className="min-w-0 flex-1">
+                  <h3 id="mc-chat-title" className="sr-only">
+                    {headerTitle}
+                  </h3>
+                  {/* Support is offered to signed-in visitors only (an identity
+                      behind every request) and the AI side disappears when ops
+                      switch the assistant off, so this shows only with both. */}
+                  <div role="group" aria-label="Chat with" className="flex w-full max-w-[15rem] bg-gray-100 p-0.5 rounded-lg motion-safe:animate-fade-in-up">
+                    <button
+                      type="button"
+                      onClick={() => setMode("ai")}
+                      aria-pressed={effectiveMode === "ai"}
+                      aria-label="AI Assistant"
+                      className={`flex-1 h-8 [@media(pointer:coarse)]:h-[36px] flex items-center justify-center gap-1.5 text-xs font-semibold rounded-md transition-[background-color,color,box-shadow] duration-150 ${
+                        effectiveMode === "ai" ? "bg-white text-primaryGreen shadow-sm" : "text-gray-500 hover:text-gray-700"
+                      }`}
+                    >
+                      <Sparkles className="w-3.5 h-3.5" aria-hidden="true" /> AI
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMode("support")}
+                      aria-pressed={effectiveMode === "support"}
+                      className={`flex-1 h-8 [@media(pointer:coarse)]:h-[36px] flex items-center justify-center gap-1.5 text-xs font-semibold rounded-md transition-[background-color,color,box-shadow] duration-150 ${
+                        effectiveMode === "support" ? "bg-white text-primaryGreen shadow-sm" : "text-gray-500 hover:text-gray-700"
+                      }`}
+                    >
+                      <Headset className="w-3.5 h-3.5" aria-hidden="true" /> Support
+                    </button>
+                  </div>
+                  <p className="text-stone text-[11px] flex items-center gap-1 mt-1 min-w-0 group-data-[typing]/panel:hidden">
+                    <span className={`w-1.5 h-1.5 shrink-0 rounded-full ${headerStatusDot}`} />
+                    <span className="truncate">{switchRowStatus}</span>
+                  </p>
+                </div>
+              ) : (
+                <div className="min-w-0">
+                  <h3 id="mc-chat-title" className="truncate font-semibold text-graphite text-[15px] leading-tight">
+                    {headerTitle}
+                  </h3>
+                  <p className="text-stone text-[11px] flex items-center gap-1 mt-0.5">
+                    <span className={`w-1.5 h-1.5 shrink-0 rounded-full ${headerStatusDot}`} />
+                    {headerStatus}
+                  </p>
+                </div>
+              )}
             </div>
-            <div className="flex items-center gap-1">
+            {/* 44px touch targets; a negative 4px margin lets them reach into the header padding
+                instead of making the row (and the typing header) taller. */}
+            <div className="flex shrink-0 items-center gap-0.5">
               <button
                 ref={menuButtonRef}
                 onClick={() => setMenuOpen((o) => !o)}
-                className="p-2 hover:bg-gray-100 rounded-full transition-colors text-gray-500 hover:text-gray-800"
+                className="w-9 h-9 [@media(pointer:coarse)]:w-[44px] [@media(pointer:coarse)]:h-[44px] [@media(pointer:coarse)]:-my-[4px] flex items-center justify-center hover:bg-gray-100 rounded-full transition-colors text-gray-500 hover:text-gray-800"
                 aria-label={menuOpen ? "Close menu" : "Open menu"}
                 aria-expanded={menuOpen}
               >
                 <MenuIcon className="w-5 h-5" />
               </button>
-            <button
-              onClick={(e) => {
-                closedByKeyboardRef.current = e.detail === 0; // Enter/Space, not a tap or click
-                setIsOpen(false);
-              }}
-              className="p-2 hover:bg-gray-100 rounded-full transition-colors text-gray-500 hover:text-gray-800"
-              aria-label="Close chat"
-            >
-              <X className="w-5 h-5" />
-            </button>
+              <button
+                onClick={(e) => {
+                  closedByKeyboardRef.current = e.detail === 0; // Enter/Space, not a tap or click
+                  setIsOpen(false);
+                }}
+                className="w-9 h-9 [@media(pointer:coarse)]:w-[44px] [@media(pointer:coarse)]:h-[44px] [@media(pointer:coarse)]:-my-[4px] flex items-center justify-center hover:bg-gray-100 rounded-full transition-colors text-gray-500 hover:text-gray-800"
+                aria-label="Close chat"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
           </div>
-
-          {/* Mode Toggle — Support is hidden for anonymous users so we always
-              have an authenticated identity tied to support requests, and the
-              AI tab disappears entirely when ops disable the assistant. When
-              only one of the two is available there's nothing to toggle, so the
-              control is dropped rather than rendered with a single option.
-              Folded away while typing — the keyboard leaves too little room —
-              and faded back in when it closes (the animation replays when
-              the row is displayed again). */}
-          {showModeTabs && (
-            <div className="flex bg-gray-100 p-1 rounded-lg mb-3 motion-safe:animate-fade-in-up group-data-[typing]/panel:hidden">
-              {aiAvailable && (
-                <button
-                  onClick={() => setMode("ai")}
-                  className={`flex-1 flex items-center justify-center gap-2 py-1.5 text-xs font-medium rounded-md transition-all ${
-                    effectiveMode === "ai"
-                      ? "bg-white text-primaryGreen shadow-sm"
-                      : "text-gray-500 hover:text-gray-700"
-                  }`}
-                >
-                  <Sparkles className="w-3.5 h-3.5" /> AI Assistant
-                </button>
-              )}
-              {supportAvailable && (
-                <button
-                  onClick={() => setMode("support")}
-                  className={`flex-1 flex items-center justify-center gap-2 py-1.5 text-xs font-medium rounded-md transition-all ${
-                    effectiveMode === "support"
-                      ? "bg-white text-primaryGreen shadow-sm"
-                      : "text-gray-500 hover:text-gray-700"
-                  }`}
-                >
-                  <Headset className="w-3.5 h-3.5" /> Support
-                </button>
-              )}
-            </div>
-          )}
-          {!showModeTabs && <div className="mb-3 group-data-[typing]/panel:hidden" />}
         </div>
 
         <div className="sr-only" role="status" aria-live="polite">{announcement}</div>
@@ -2299,7 +2311,7 @@ export const ChatWidget: React.FC = () => {
             Tagged with a ref so the global touchmove blocker on mobile can
             allow finger-drag scrolling INSIDE this region while preventing it
             anywhere else (header, footer, backdrop, host page beneath). */}
-        <div ref={messagesScrollRef} onScroll={onMessagesScroll} role="log" aria-label="Conversation" aria-live="off" className="flex-1 overflow-y-auto overscroll-contain p-4 bg-gray-50/50 flex flex-col gap-4 [scrollbar-width:thin] [scrollbar-color:#CBD5E1_transparent]">
+        <div ref={messagesScrollRef} onScroll={onMessagesScroll} role="log" aria-label="Conversation" aria-live="off" className="flex-1 overflow-y-auto overscroll-contain px-3 py-3 sm:p-4 bg-gray-50/50 flex flex-col gap-4 [scrollbar-width:thin] [scrollbar-color:#CBD5E1_transparent]">
           {/* Nothing about either mode until the kill-switch answer lands.
               `mode` defaults to "ai", so without this gate the AI greeting and
               the "Try asking about:" prompts painted before we knew whether the
@@ -2483,7 +2495,9 @@ export const ChatWidget: React.FC = () => {
             and while the kill-switch answer is still pending — otherwise the
             "Ask AI to find stays..." placeholder appears before we know whether
             the assistant is enabled. */}
-        <div className="p-4 bg-white border-t border-gray-100 shrink-0 group-data-[typing]/panel:py-2">
+        {/* Phones: edge to edge at rest (like WhatsApp), so the box keeps clear of
+            the gesture bar / home indicator itself; the keyboard covers it while typing. */}
+        <div className="px-3 pt-2.5 pb-2.5 sm:p-4 max-sm:pb-[max(0.625rem,env(safe-area-inset-bottom))] bg-white border-t border-gray-100 shrink-0 group-data-[typing]/panel:py-2">
           {!configResolved || needsLoginForSupport ? null : effectiveMode === "support" &&
             support.awaitingRating ? (
             <RatingPrompt
@@ -2560,7 +2574,7 @@ export const ChatWidget: React.FC = () => {
           )}
           {/* Not while typing: the keyboard leaves no room for it. It is
               there whenever the keyboard is down, and fades back in. */}
-          <div className="text-center mt-2 motion-safe:animate-fade-in-up group-data-[typing]/panel:hidden">
+          <div className="text-center mt-1.5 motion-safe:animate-fade-in-up group-data-[typing]/panel:hidden">
             <span className="text-[10px] text-gray-400 font-medium">
               {/* Neutral until resolved — "AI can make mistakes" is an AI
                   surface too, and it sits below the fold of the same flash. */}

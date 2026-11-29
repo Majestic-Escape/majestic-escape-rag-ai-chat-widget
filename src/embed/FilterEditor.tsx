@@ -152,6 +152,8 @@ export function draftEditPlan(current: SearchFilters, lines: Draft["lines"]): { 
 }
 
 const field = "w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-[14px] text-graphite focus:outline-none focus:border-primaryGreen focus:ring-1 focus:ring-primaryGreen";
+// Date boxes: less side padding so "dd-mm-yyyy" and the calendar icon fit two-up on a 320 px phone.
+const dateField = field.replace("px-3", "px-2");
 const caption = "block text-[12px] font-semibold text-gray-600 mb-1";
 
 export const FilterEditor: React.FC<{
@@ -284,14 +286,15 @@ export const FilterEditor: React.FC<{
             {dates && (
               <fieldset>
                 <legend className={caption}>Dates</legend>
-                <div className="grid grid-cols-2 gap-3">
+                {/* Stacked below 360 px: two-up there cuts the date off in Firefox ("dd / mm / yyyy"). */}
+                <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-3">
                   <label className="block">
                     <span className="block text-[11px] text-gray-500 mb-0.5">Check-in</span>
-                    <input type="date" value={form.checkIn} min={today} onChange={(e) => set("checkIn", e.target.value)} className={field} />
+                    <input type="date" value={form.checkIn} min={today} onChange={(e) => set("checkIn", e.target.value)} className={dateField} />
                   </label>
                   <label className="block">
                     <span className="block text-[11px] text-gray-500 mb-0.5">Check-out</span>
-                    <input type="date" value={form.checkOut} min={form.checkIn || today} onChange={(e) => set("checkOut", e.target.value)} className={field} />
+                    <input type="date" value={form.checkOut} min={form.checkIn || today} onChange={(e) => set("checkOut", e.target.value)} className={dateField} />
                   </label>
                 </div>
                 <div className="flex items-start justify-between gap-2 mt-1">
