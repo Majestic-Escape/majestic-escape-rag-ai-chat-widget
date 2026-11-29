@@ -32,6 +32,7 @@ import { ComposerField } from "./ComposerField";
 import { Mascot } from "./Mascot";
 import { Message, ChatMode, PropertyCardData, FilterChip, FilterOp, SearchFilters, Draft } from "./types";
 import { DraftCard, FilterEditor } from "./FilterEditor";
+import { cardImage } from "./spacesImage";
 
 const aiQuickPrompts = [
   { icon: <Search className="w-3.5 h-3.5" />, text: "Find a villa in Goa with a pool" },
@@ -103,10 +104,19 @@ const PropertyCardPortrait: React.FC<{
         {property.photos?.[0] ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img
-            src={property.photos[0]}
+            // the CDN's WebP size for a w-72 card (was the multi-MB original); the original if a variant is missing
+            {...cardImage(property.photos[0], 288)}
+            onError={(e) => {
+              const el = e.currentTarget;
+              if (el.src !== property.photos[0]) {
+                el.removeAttribute("srcset");
+                el.src = property.photos[0];
+              }
+            }}
             alt={property.title}
             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 ease-out"
             loading="lazy"
+            decoding="async"
           />
         ) : (
           <div className="w-full h-full flex items-center justify-center bg-lightGreen/30">

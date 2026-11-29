@@ -408,6 +408,10 @@ The owner asked for WhatsApp-like room for messages: the panel had a 113 px head
 - Touch targets: menu / close are 44 px on touch screens (`[@media(pointer:coarse)]`, **px, not rem** — the host's root font is 15 px, so `h-11` came out 41 px), `w-9 h-9` with a mouse. A −4 px vertical margin lets the 44 px buttons reach into the header padding; without it they set the row height and the typing header grew past the old 54 px.
 - Measured at 390 x 844 (`user.website` tests `compare/chat-layout.cjs`, Chromium): header 114 → 54 px (77 with the switch), message list 609 → 698 px (74 → 83 % of the panel), one more message in view; typing header 54 → 50 px (53 with the switch). Pixel 7 emulator, Chrome, real Gboard (`compare/chat-device.cjs`): message list 573 → 647 px at rest (624 with the switch), 357 → 361 px with the keyboard up (359 with the switch), message box 8 px above the keyboard.
 
+### Result-card photos come from the CDN variants (2026-11-29)
+
+`property.photos[0]` is the original upload on Spaces (often 1-2.5 MB). Cards are 288 px wide, so they load the WebP display size the server renders at upload (`src/embed/spacesImage.ts`: w320 at 1x, w640 at 2x+, ~20-75 KB), the same URL scheme as `user.website/src/lib/spaces-image.js`, checked against a copy of the shared vectors (`npm run verify:card-images`, `scripts/fixtures/image-variant-vectors.json`: keep in step with server.me / user.website). Non-Spaces URLs pass through; if a variant 404s, `onError` drops the srcset and shows the original once (no loop). Before this, the first card sat grey for seconds on phones and a result set cost ~15 MB of CDN egress.
+
 ### The message box is never `disabled`, and open/close never flickers
 
 Two rules the phone experience depends on:
