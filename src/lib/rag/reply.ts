@@ -84,6 +84,11 @@ export function draftOf(said: string, prev: SearchState, next: SearchState, rese
     if (!b) lines.push({ kind: "remove", label: `Remove ${a}`, op: { unset: [k] } });
     else lines.push({ kind: a ? "change" : "add", label: a ? `Change ${a} to ${b}` : `Add ${b}`, op: { unset: [k], set: { [k]: next[k] } as FilterOp["set"] } });
   }
+  // Dates are one line (both or neither); with dated search off `next` carries none and no line is drawn.
+  const dates = (s: SearchState) => (s.checkIn && s.checkOut ? formatDates(s.checkIn, s.checkOut, today) : "");
+  const dA = dates(base), dB = dates(next);
+  if (dA !== dB && dB) lines.push({ kind: dA ? "change" : "add", label: dA ? `Change ${dA} to ${dB}` : `Add ${dB}`, op: { set: { checkIn: next.checkIn, checkOut: next.checkOut } as FilterOp["set"] } });
+  else if (dA !== dB) lines.push({ kind: "remove", label: `Remove ${dA}`, op: { unset: ["dates"] } });
   const items = (k: "amenitiesAll" | "amenitiesNone" | "unsupported" | "soft") => [new Set(base[k] ?? []), new Set(next[k] ?? [])] as const;
   const [allA, allB] = items("amenitiesAll");
   for (const x of allB) if (!allA.has(x)) lines.push({ kind: "add", label: `Add ${x}`, op: { set: { amenitiesAll: [x as AmenityKey] } } });
@@ -208,9 +213,12 @@ export interface SearchContext {
 export function searchReply(ctx: SearchContext): Reply {
   const { state, catalog, today } = ctx;
   const dated = !!(state.checkIn && state.checkOut);
+  // Stays the site could not check for these dates (their calendars are not readable now) are left out: say so,
+  // so "nothing free" is never the whole story.
+  const unchecked = dated && catalog.kind === "ok" ? catalog.unverified ?? 0 : 0;
   const head = (placeName?: string) => {
     const f = filtersLine(state, today, placeName);
-    return [...ctx.preface, ...(f ? [f] : [])];
+    return [...ctx.preface, ...(f ? [f] : []), ...(unchecked ? [`I couldn't check availability for ${plural(unchecked, "stay", "stays")} just now, so ${unchecked === 1 ? "it isn't" : "they aren't"} shown. Try again in a moment.`] : [])];
   };
   const place = catalog.kind === "ok" && catalog.scope === "place" ? catalog.placeName : undefined;
   const chips = filterChips(state, today, place);
@@ -225,6 +233,8 @@ export function searchReply(ctx: SearchContext): Reply {
   });
 
   if (catalog.kind === "failed") {
+    // With dates, any failure means availability was not checked: never a list, never "no stays".
+    if (state.checkIn && state.checkOut) return done("unavailable", [...head(), `I couldn't check availability for ${formatDates(state.checkIn, state.checkOut, today)} just now, so I'm not showing any stay as free. Please try again in a moment, or clear the dates to browse stays.`]);
     return done("unavailable", [...head(), "Search is temporarily unavailable. Please try again in a moment. You can also browse stays on the site or ask our team in the Support tab."]);
   }
   const d = ctx.decision!;

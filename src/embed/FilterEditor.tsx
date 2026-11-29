@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { X, Check, Info } from "lucide-react";
 import type { Draft, FilterOp, NumRange, SearchFilters } from "./types";
+import { dateProblem, formatDates, istToday, MAX_NIGHTS, type DateProblem } from "../lib/rag/dates";
 
 // The filter editor (a sheet over the chat) and the draft card. Both produce a `FilterOp` that the server
 // applies without a model: the guest's own buttons are the authority, never a model's reading.
@@ -16,13 +17,14 @@ const PLACE_TYPES: [string, string][] = [["", "Any"], ["entire", "Entire place"]
 const CANCELLATION: [string, string][] = [["", "Any"], ["flexible", "Flexible"], ["moderate", "Moderate"], ["strict", "Strict"]];
 
 interface Form {
-  place: string; guests: string; priceMin: string; priceMax: string; bedrooms: string; bathrooms: string;
+  place: string; checkIn: string; checkOut: string; guests: string; priceMin: string; priceMax: string; bedrooms: string; bathrooms: string;
   propertyType: string; placeType: string; cancellation: string; amenities: string[];
   petsAllowed: boolean; instantBook: boolean; selfCheckIn: boolean;
 }
 const n = (r: NumRange | undefined, end: "min" | "max") => (r?.[end] !== undefined ? String(r[end]) : "");
 export const formOf = (s: SearchFilters): Form => ({
   place: s.place ?? "",
+  checkIn: s.checkIn ?? "", checkOut: s.checkOut ?? "",
   guests: n(s.guests, "min") || n(s.guests, "max"),
   priceMin: n(s.price, "min"), priceMax: n(s.price, "max"),
   bedrooms: n(s.bedrooms, "min") || n(s.bedrooms, "max"),
@@ -35,9 +37,17 @@ export const formOf = (s: SearchFilters): Form => ({
 const inr = (x: number) => `₹${x.toLocaleString("en-IN")}`;
 const label = (k: string, list: [string, string][]) => list.find(([v]) => v === k)?.[1] ?? k;
 
+const DATE_ERRORS: Record<DateProblem, string> = {
+  half: "Pick both a check-in and a check-out date, or clear both.",
+  invalid: "That date doesn't exist. Please pick it again.",
+  order: "Check-out must be after check-in.",
+  past: "Check-in can't be in the past.",
+  too_long: `A stay can be at most ${MAX_NIGHTS} nights.`,
+};
+
 /** The change from `a` to `b` as one op (only what the guest changed), with a readable summary.
- *  An edited value replaces the old one exactly: unset, then set. */
-export function diffOp(a: Form, b: Form): { op: FilterOp; changes: string[] } | { error: string } {
+ *  An edited value replaces the old one exactly: unset, then set. `today` is India's date (dates.istToday). */
+export function diffOp(a: Form, b: Form, today: string = istToday(new Date())): { op: FilterOp; changes: string[] } | { error: string } {
   const op: Required<Pick<FilterOp, "set" | "unset" | "remove">> = { set: {}, unset: [], remove: [] };
   const changes: string[] = [];
   const int = (s: string, max: number, name: string): number | undefined | string => {
@@ -52,6 +62,17 @@ export function diffOp(a: Form, b: Form): { op: FilterOp; changes: string[] } | 
   };
   const place = b.place.trim();
   scalar("place", a.place.trim(), place, place, `Location: ${place}`);
+  // Both dates or neither, checked as the server checks them; new dates replace the old pair.
+  if (a.checkIn !== b.checkIn || a.checkOut !== b.checkOut) {
+    if (!b.checkIn && !b.checkOut) { op.unset.push("dates"); changes.push("Dates: any"); }
+    else {
+      const problem = dateProblem(b.checkIn || undefined, b.checkOut || undefined, today);
+      if (problem) return { error: DATE_ERRORS[problem] };
+      op.set.checkIn = b.checkIn;
+      op.set.checkOut = b.checkOut;
+      changes.push(`Dates: ${formatDates(b.checkIn, b.checkOut, today)}`);
+    }
+  }
   for (const [field, key, max, word] of [["guests", "guests", 50, "Guests"], ["bedrooms", "bedrooms", 30, "Bedrooms"], ["bathrooms", "bathrooms", 30, "Bathrooms"]] as const) {
     const v = int(b[key], max, word);
     if (typeof v === "string") return { error: v };
@@ -91,7 +112,7 @@ export function diffOp(a: Form, b: Form): { op: FilterOp; changes: string[] } | 
 
 // Editing a draft before Apply: the lines the form can show are filled in; the rest (unverified and soft wishes,
 // any-of / none-of groups, beds, a new-search reset) ride along unchanged and are listed in the editor.
-const FORM_FIELDS = new Set(["place", "guests", "price", "bedrooms", "bathrooms", "propertyType", "placeType", "cancellation", "petsAllowed", "instantBook", "selfCheckIn", "amenitiesAll"]);
+const FORM_FIELDS = new Set(["place", "checkIn", "checkOut", "dates", "guests", "price", "bedrooms", "bathrooms", "propertyType", "placeType", "cancellation", "petsAllowed", "instantBook", "selfCheckIn", "amenitiesAll"]);
 function inForm(op: FilterOp, f: Form): boolean {
   if (op.reset || op.unsupported?.length || op.soft?.length) return false;
   if (Object.keys(op.set ?? {}).some((k) => !FORM_FIELDS.has(k)) || (op.unset ?? []).some((k) => !FORM_FIELDS.has(k))) return false;
@@ -102,11 +123,13 @@ function applyToForm(f: Form, op: FilterOp): Form {
   const g: Form = { ...f, amenities: [...f.amenities] };
   for (const k of op.unset ?? []) {
     if (k === "price") { g.priceMin = ""; g.priceMax = ""; }
+    else if (k === "dates") { g.checkIn = ""; g.checkOut = ""; }
     else if (k === "petsAllowed" || k === "instantBook" || k === "selfCheckIn") g[k] = false;
     else if (k === "place" || k === "guests" || k === "bedrooms" || k === "bathrooms" || k === "propertyType" || k === "placeType" || k === "cancellation") g[k] = "";
   }
   const s = (op.set ?? {}) as Record<string, unknown>;
   if (typeof s.place === "string") g.place = s.place;
+  if (typeof s.checkIn === "string" && typeof s.checkOut === "string") { g.checkIn = s.checkIn; g.checkOut = s.checkOut; }
   for (const k of ["guests", "bedrooms", "bathrooms"] as const) if (s[k]) g[k] = n(s[k] as NumRange, "min") || n(s[k] as NumRange, "max");
   if (s.price) { g.priceMin = n(s.price as NumRange, "min"); g.priceMax = n(s.price as NumRange, "max"); }
   for (const k of ["propertyType", "placeType", "cancellation"] as const) if (typeof s[k] === "string") g[k] = s[k] as string;
@@ -142,7 +165,9 @@ export const FilterEditor: React.FC<{
   onClose: () => void;
   /** Opened from a draft's Edit: its chosen lines, filled into the form before the guest changes anything. */
   draftLines?: Draft["lines"] | null;
-}> = ({ isOpen, initial, others, returnFocusRef, onApply, onReset, onClose, draftLines }) => {
+  /** Dated search is on (config `datedSearch`): offer check-in / check-out. Off: no date fields at all. */
+  dates?: boolean;
+}> = ({ isOpen, initial, others, returnFocusRef, onApply, onReset, onClose, draftLines, dates = false }) => {
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const [start, setStart] = useState<Form>(() => formOf(initial));
   const [form, setForm] = useState<Form>(start);
@@ -185,9 +210,10 @@ export const FilterEditor: React.FC<{
   }, [isOpen, returnFocusRef]);
 
   const set = <K extends keyof Form>(k: K, v: Form[K]) => { setForm((f) => ({ ...f, [k]: v })); setError(null); };
+  const today = istToday(new Date());
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    const d = diffOp(start, form);
+    const d = diffOp(start, form, today);
     if ("error" in d) { setError(d.error); return; }
     // a draft's lines the form cannot show go with the guest's edits (a reset first, as mergeOps does)
     const ops = [...carry.map((l) => l.op), ...(d.changes.length ? [d.op] : [])];
@@ -255,6 +281,29 @@ export const FilterEditor: React.FC<{
               <span className={caption}>Where</span>
               <input value={form.place} onChange={(e) => set("place", e.target.value.slice(0, 80))} placeholder="City, area or stay name" autoComplete="off" className={field} />
             </label>
+            {dates && (
+              <fieldset>
+                <legend className={caption}>Dates</legend>
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="block">
+                    <span className="block text-[11px] text-gray-500 mb-0.5">Check-in</span>
+                    <input type="date" value={form.checkIn} min={today} onChange={(e) => set("checkIn", e.target.value)} className={field} />
+                  </label>
+                  <label className="block">
+                    <span className="block text-[11px] text-gray-500 mb-0.5">Check-out</span>
+                    <input type="date" value={form.checkOut} min={form.checkIn || today} onChange={(e) => set("checkOut", e.target.value)} className={field} />
+                  </label>
+                </div>
+                <div className="flex items-start justify-between gap-2 mt-1">
+                  <p className="text-[11px] text-gray-500">Only stays free when checked are shown; the booking confirms them.</p>
+                  {(form.checkIn || form.checkOut) && (
+                    <button type="button" onClick={() => { setForm((f) => ({ ...f, checkIn: "", checkOut: "" })); setError(null); }} className="shrink-0 text-[12px] font-medium text-primaryGreen underline underline-offset-2">
+                      Clear dates
+                    </button>
+                  )}
+                </div>
+              </fieldset>
+            )}
             <div className="grid grid-cols-2 gap-3">
               {num("guests", "Guests")}
               {num("bedrooms", "Bedrooms (at least)")}

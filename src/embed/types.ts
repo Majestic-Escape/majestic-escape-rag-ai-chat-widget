@@ -39,6 +39,9 @@ export interface NumRange { min?: number; max?: number }
 /** The search as the server holds it: what the filter editor starts from. */
 export interface SearchFilters {
   place?: string;
+  /** YYYY-MM-DD, India's calendar; check-out exclusive. Present only while dated search is on. */
+  checkIn?: string;
+  checkOut?: string;
   guests?: NumRange;
   price?: NumRange;
   bedrooms?: NumRange;

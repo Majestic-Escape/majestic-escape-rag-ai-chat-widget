@@ -2275,6 +2275,156 @@ async function main(): Promise<void> {
     check("giving back on a key with nothing counted never creates extra allowance", Array.from({ length: 3 }, () => checkRateLimit(empty, 2, day).ok), [true, true, false]);
   });
 
+  await group("dated-filters", async () => {
+    // RAG_DATED_SEARCH in filters mode (2026-11-29). On: dates come from the editor (an op, never a model) or a
+    // confirmed draft line, get the same checks as typed dates, and are searched. Off: never searched, shown or kept,
+    // and the stay page picks them. A dated search that cannot check availability shows no stay as free.
+    const saved = (name: string) => JSON.parse(readFileSync(`eval/contract/${name}.json`, "utf8")) as { status: number; body: { data: Listing[] } };
+    type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
+    const ok: Fetcher = async () => Response.json(saved("place-goa").body, { status: 200 });
+    const isDated = (u: string) => /[?&]from=/.test(u);
+    const world = (opts: { script?: Record<string, unknown>; fetcher?: Fetcher } = {}) => {
+      const store = memoryStore();
+      const calls = { llm: 0, urls: [] as string[] };
+      const deps: PipelineDeps = {
+        now: () => new Date("2026-11-25T06:00:00Z"),
+        store,
+        catalog: { baseUrl: "https://api.example/api/v1", fetch: (async (url: string | URL, init?: RequestInit) => { calls.urls.push(String(url)); return (opts.fetcher ?? ok)(String(url), init); }) as typeof fetch },
+        // No script entry = the model is unavailable (Haiku paused / down): every call fails without an answer.
+        llm: async (_s, user) => {
+          calls.llm++;
+          const json = opts.script?.[JSON.parse(user).message as string];
+          if (json === undefined) return { ok: false, why: "unavailable", attempts: 0, errors: ["paused"] };
+          return { ok: true, json, provider: "test", tokensIn: 0, tokensOut: 0, attempts: 1, ms: 0 };
+        },
+      };
+      const key = "g:g_66666666-dated";
+      const turn = (message: string, extra: Partial<Parameters<typeof handleTurn>[0]> = {}) =>
+        handleTurn({ message, key, readMode: "draft", dated: true, ...extra }, deps, new AbortController().signal);
+      const st = () => { const { shownIds: _s, ...rest } = store.docs.get(key)?.state ?? {}; return rest; };
+      const dated = () => calls.urls.filter(isDated);
+      return { turn, st, calls, dated };
+    };
+    const MATCHED = new Set(["matches", "possible_ask", "possible_shown", "nearby", "incomplete"]);
+
+    {
+      const w = world(); // the model is unavailable for the whole block
+      let r = await w.turn("Set filters", { op: { set: { place: "goa", guests: { min: 4 }, checkIn: "2026-12-20", checkOut: "2026-12-23" } } });
+      check("manual dates (editor op) with the model unavailable: searched with the dates, no model call", [MATCHED.has(r.outcome), w.calls.llm, w.st().checkIn, w.st().checkOut], [true, 0, "2026-12-20", "2026-12-23"]);
+      check("…the search carries from and to", [w.dated().length > 0, w.dated().every((u) => u.includes("from=2026-12-20") && u.includes("to=2026-12-23"))], [true, true]);
+      check("…every card says available when checked; a dates chip is shown", [r.cards.length > 0, r.cards.every((c) => c.availability === "available"), r.chips?.some((c) => c.label === "20–23 Dec")], [true, true, true]);
+      r = await w.turn("Dates", { op: { set: { checkIn: "2026-12-26", checkOut: "2026-12-28" } } });
+      check("editing the dates replaces them; place and guests kept", [w.st().place, w.st().guests, w.st().checkIn, w.st().checkOut, w.dated().some((u) => u.includes("from=2026-12-26"))], ["goa", { min: 4 }, "2026-12-26", "2026-12-28", true]);
+      const before = w.st();
+      for (const [label, set, why] of [
+        ["past", { checkIn: "2026-11-20", checkOut: "2026-11-22" }, "dates_past"],
+        ["reversed", { checkIn: "2026-12-10", checkOut: "2026-12-08" }, "dates_order"],
+        ["same day", { checkIn: "2026-12-10", checkOut: "2026-12-10" }, "dates_order"],
+        ["impossible", { checkIn: "2027-02-29", checkOut: "2027-03-02" }, "dates_invalid"],
+        ["not a date", { checkIn: "tomorrow", checkOut: "2026-12-12" }, "dates_invalid"],
+        ["too long", { checkIn: "2026-12-01", checkOut: "2028-01-01" }, "dates_too_long"],
+      ] as const) {
+        const n = w.calls.urls.length;
+        r = await w.turn("Dates", { op: { set } });
+        check(`invalid dates by button (${label}): refused with a reason, search unchanged, nothing searched`, [r.outcome, r.log.why, w.st(), w.calls.urls.length, r.cards.length], ["clarify", why, before, n, 0]);
+      }
+      const n = w.dated().length;
+      r = await w.turn("Remove dates", { op: { unset: ["dates"] } });
+      check("clearing the dates (chip ×) removes only them; the search runs without dates and claims nothing", [w.st().checkIn, w.st().checkOut, w.st().place, w.dated().length, r.cards.length > 0, r.cards.every((c) => c.availability === undefined)], [undefined, undefined, "goa", n, true, true]);
+      r = await w.turn("Dates", { op: { set: { checkIn: "2026-12-10" } } });
+      check("a lone check-in (no check-out in the search) is refused as half a date", [r.outcome, r.log.why, w.st().checkIn], ["clarify", "dates_half", undefined]);
+      check("…the whole block made no model call", w.calls.llm, 0);
+    }
+
+    {
+      const w = world({ script: {
+        "goa for 2 from 20 to 23 dec": { intent: "search", set: { place: "goa", guests: { min: 2 }, checkIn: "2026-12-20", checkOut: "2026-12-23" } },
+        "make it 26 to 28 dec": { intent: "search", changes: [{ do: "set", field: "dates", value: { checkIn: "2026-12-26", checkOut: "2026-12-28" }, said: "26 to 28 dec" }] },
+        "4 nights in goa": { intent: "search", set: { place: "goa" }, nights: 4 },
+      } });
+      let r = await w.turn("goa for 2 from 20 to 23 dec");
+      check("draft with dates: a dates line among the lines, nothing applied yet", [r.outcome, r.draft?.lines.some((l) => l.label === "Add 20–23 Dec"), w.st()], ["draft", true, {}]);
+      const plan = draftEditPlan({}, r.draft!.lines);
+      check("draft Edit: the dates line fills the editor's date fields (nothing carried)", [plan.form.checkIn, plan.form.checkOut, plan.carry.length], ["2026-12-20", "2026-12-23", 0]);
+      const calls = w.calls.llm;
+      r = await w.turn("Apply", { op: mergeOps(r.draft!.lines.map((l) => l.op)) });
+      check("the guest's Apply sets the dates and searches with them, without another model call", [w.st().checkIn, w.st().checkOut, MATCHED.has(r.outcome), w.calls.llm, r.cards.every((c) => c.availability === "available")], ["2026-12-20", "2026-12-23", true, calls, true]);
+      r = await w.turn("make it 26 to 28 dec");
+      check("a follow-up draft changes the dates as one line", r.draft?.lines.map((l) => [l.kind, l.label]), [["change", "Change 20–23 Dec to 26–28 Dec"]]);
+      r = await w.turn("4 nights in goa");
+      check("draft over saved dates: a length of stay keeps the check-in and is shown as one dates line to approve (nothing applied)", [r.draft?.lines.map((l) => [l.label, l.op]), w.st().checkOut], [[["Change 20–23 Dec to 20–24 Dec", { set: { checkIn: "2026-12-20", checkOut: "2026-12-24" } }]], "2026-12-23"]);
+    }
+    {
+      const w = world({ script: { "4 nights in goa": { intent: "search", set: { place: "goa" }, nights: 4 } } });
+      const r = await w.turn("4 nights in goa");
+      check("draft with no dates: a length of stay alone is no dates line, and a note says how to set dates", [r.draft?.lines.some((l) => /night|Dec/.test(l.label)), r.draft?.notes.some((x) => /check-in and check-out/.test(x))], [false, true]);
+    }
+
+    {
+      const w = world({ script: { "goa from 20 to 23 dec": { intent: "search", set: { place: "goa", checkIn: "2026-12-20", checkOut: "2026-12-23" } } } });
+      await w.turn("Set", { op: { set: { place: "goa", guests: { min: 3 }, checkIn: "2026-12-20", checkOut: "2026-12-23" } } });
+      check("on: the dates are in the saved search", w.st().checkIn, "2026-12-20");
+      const n = w.dated().length;
+      let r = await w.turn("Guests", { op: { unset: ["guests"], set: { guests: { min: 4 } } }, dated: false });
+      check("off: saved dates are ignored (not searched, no chip, no availability), other filters kept", [w.dated().length, r.chips?.some((c) => /Dec/.test(c.label)), r.cards.length > 0, r.cards.every((c) => c.availability === undefined), w.st().place, w.st().guests], [n, false, true, true, "goa", { min: 4 }]);
+      check("…and the committed search no longer carries them", [w.st().checkIn, w.st().checkOut], [undefined, undefined]);
+      r = await w.turn("goa from 20 to 23 dec", { dated: false });
+      check("off: a typed date goes to the stay page (a note, no dates line)", [r.draft?.lines.some((l) => /Dec/.test(l.label)), r.draft?.notes.includes("dates are picked on the stay page.")], [false, true]);
+      r = await w.turn("Dates", { op: { set: { checkIn: "2026-12-26", checkOut: "2026-12-28" } }, dated: false });
+      check("off: a dates button from an older page is dropped; nothing is searched with dates", [w.st().checkIn, w.dated().length, r.cards.every((c) => c.availability === undefined)], [undefined, n, true]);
+      r = await w.turn("Guests", { op: { unset: ["guests"], set: { guests: { min: 2 } } } });
+      check("on → off → on: dates dropped while off do not come back", [w.st().checkIn, w.dated().length, r.chips?.some((c) => /Dec/.test(c.label))], [undefined, n, false]);
+    }
+
+    {
+      const refuse: Fetcher = async (url) => (isDated(url) ? Response.json({ success: false, code: "AVAILABILITY_UNVERIFIED" }, { status: 503 }) : ok(url));
+      const w = world({ fetcher: refuse });
+      let r = await w.turn("Set", { op: { set: { place: "goa", checkIn: "2026-12-20", checkOut: "2026-12-23" } } });
+      check("availability unverified (503): no card, the reply says the dates could not be checked, the dates are kept", [r.outcome, r.cards.length, /couldn't check availability for 20–23 Dec/.test(r.text), w.st().checkIn, r.log.catalog], ["unavailable", 0, true, "2026-12-20", { failed: "availability_unverified" }]);
+      check("…asked twice (one retry, as for any 5xx)", w.dated().length, 2);
+      r = await w.turn("Remove dates", { op: { unset: ["dates"] } });
+      check("…clearing the dates browses again", [MATCHED.has(r.outcome), r.cards.length > 0], [true, true]);
+    }
+
+    {
+      const hang: Fetcher = (url, init) => (isDated(url)
+        ? new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(new DOMException("timed out", "TimeoutError"))))
+        : ok(url));
+      const w = world({ fetcher: hang });
+      const t0 = Date.now();
+      const r = await w.turn("Set", { op: { set: { place: "goa", checkIn: "2026-12-20", checkOut: "2026-12-23" } } });
+      check("search timeout on a dated search: the same 'couldn't check' reply, no card, inside the 9 s turn", [r.outcome, r.cards.length, /couldn't check availability/.test(r.text), Date.now() - t0 < 9000], ["unavailable", 0, true, true]);
+    }
+
+    {
+      // server.me names the stays a dated search left out because it could not check them (search.unverified)
+      const goa = saved("place-goa").body as unknown as { search: Record<string, unknown> };
+      const withUnverified: Fetcher = async (url) => (isDated(url)
+        ? Response.json({ ...goa, search: { ...goa.search, unverified: ["6b0000000000000000000001", "6b0000000000000000000002", 7] } }, { status: 200 })
+        : ok(url));
+      const w = world({ fetcher: withUnverified });
+      let r = await w.turn("Set", { op: { set: { place: "goa", checkIn: "2026-12-20", checkOut: "2026-12-23" } } });
+      check("dated search with stays the site could not check: said in the reply (count from ids only), the checked ones shown", [/couldn't check availability for 2 stays just now/.test(r.text), r.cards.length > 0, r.cards.every((c) => c.availability === "available")], [true, true, true]);
+      r = await w.turn("Remove dates", { op: { unset: ["dates"] } });
+      check("…never said without dates", /couldn't check availability/.test(r.text), false);
+      check("parsePage: unverified is read from search, non-strings ignored, absent = none", [(parsePage(200, { ...goa, search: { ...goa.search, unverified: ["a", 1, null] } }) as { unverified: string[] }).unverified, (parsePage(200, goa) as { unverified: string[] }).unverified], [["a"], []]);
+    }
+
+    {
+      const today = "2026-11-25";
+      const f = formOf({ place: "goa", guests: { min: 2 } });
+      check("editor: both dates → one set op and a readable change", diffOp(f, { ...f, checkIn: "2026-12-20", checkOut: "2026-12-23" }, today), { op: { set: { checkIn: "2026-12-20", checkOut: "2026-12-23" } }, changes: ["Dates: 20–23 Dec"] });
+      check("editor: only a check-in → an error, nothing sent", diffOp(f, { ...f, checkIn: "2026-12-20" }, today), { error: "Pick both a check-in and a check-out date, or clear both." });
+      check("editor: check-out before check-in → an error", diffOp(f, { ...f, checkIn: "2026-12-20", checkOut: "2026-12-19" }, today), { error: "Check-out must be after check-in." });
+      check("editor: a past check-in → an error", diffOp(f, { ...f, checkIn: "2026-11-24", checkOut: "2026-11-26" }, today), { error: "Check-in can't be in the past." });
+      check("editor: today is a valid check-in", "op" in diffOp(f, { ...f, checkIn: today, checkOut: "2026-11-26" }, today), true);
+      const g = formOf({ place: "goa", checkIn: "2026-12-20", checkOut: "2026-12-23" });
+      check("editor: the form starts from the saved dates", [g.checkIn, g.checkOut], ["2026-12-20", "2026-12-23"]);
+      check("editor: clearing both dates → unset dates", diffOp(g, { ...g, checkIn: "", checkOut: "" }, today), { op: { unset: ["dates"] }, changes: ["Dates: any"] });
+      check("editor: other edits leave the dates alone", diffOp(g, { ...g, guests: "3" }, today), { op: { unset: ["guests"], set: { guests: { min: 3 } } }, changes: ["Guests: 3"] });
+    }
+  });
+
   console.log(`\n${failures === 0 ? "ALL PASS" : `${failures} FAILED`} — ${passes} checks passed`);
   process.exit(failures === 0 ? 0 : 1);
 }
