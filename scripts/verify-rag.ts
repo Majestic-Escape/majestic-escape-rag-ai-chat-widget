@@ -2397,6 +2397,20 @@ async function main(): Promise<void> {
     }
 
     {
+      // server.me names the stays a dated search left out because it could not check them (search.unverified)
+      const goa = saved("place-goa").body as unknown as { search: Record<string, unknown> };
+      const withUnverified: Fetcher = async (url) => (isDated(url)
+        ? Response.json({ ...goa, search: { ...goa.search, unverified: ["6b0000000000000000000001", "6b0000000000000000000002", 7] } }, { status: 200 })
+        : ok(url));
+      const w = world({ fetcher: withUnverified });
+      let r = await w.turn("Set", { op: { set: { place: "goa", checkIn: "2026-12-20", checkOut: "2026-12-23" } } });
+      check("dated search with stays the site could not check: said in the reply (count from ids only), the checked ones shown", [/couldn't check availability for 2 stays just now/.test(r.text), r.cards.length > 0, r.cards.every((c) => c.availability === "available")], [true, true, true]);
+      r = await w.turn("Remove dates", { op: { unset: ["dates"] } });
+      check("…never said without dates", /couldn't check availability/.test(r.text), false);
+      check("parsePage: unverified is read from search, non-strings ignored, absent = none", [(parsePage(200, { ...goa, search: { ...goa.search, unverified: ["a", 1, null] } }) as { unverified: string[] }).unverified, (parsePage(200, goa) as { unverified: string[] }).unverified], [["a"], []]);
+    }
+
+    {
       const today = "2026-11-25";
       const f = formOf({ place: "goa", guests: { min: 2 } });
       check("editor: both dates → one set op and a readable change", diffOp(f, { ...f, checkIn: "2026-12-20", checkOut: "2026-12-23" }, today), { op: { set: { checkIn: "2026-12-20", checkOut: "2026-12-23" } }, changes: ["Dates: 20–23 Dec"] });

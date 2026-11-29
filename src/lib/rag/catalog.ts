@@ -45,6 +45,8 @@ export type CatalogResult =
       placeLabel?: string;
       corrected: boolean;
       pages: number;
+      /** Dated searches: stays the site left out because their availability could not be checked now. */
+      unverified?: number;
     }
   | { kind: "failed"; why: string };
 
@@ -68,6 +70,7 @@ interface Page {
   placeName?: string;
   placeLabel?: string;
   corrected: boolean;
+  unverified: string[];
 }
 
 /** Anything that is not exactly the contract is a failure — never an empty result. */
@@ -95,6 +98,8 @@ export function parsePage(status: number, body: unknown): Page | string {
     placeName: typeof place?.name === "string" ? place.name : undefined,
     placeLabel: typeof place?.label === "string" && place.label ? place.label : undefined,
     corrected: b.search?.corrected === true,
+    // server.me names the stays a dated search could not check (calendar not readable now); absent = none
+    unverified: Array.isArray((b.search as { unverified?: unknown } | undefined)?.unverified) ? ((b.search as { unverified: unknown[] }).unverified.filter((x) => typeof x === "string") as string[]) : [],
   };
 }
 
@@ -167,6 +172,7 @@ export async function fetchCandidates(q: CatalogQuery, deps: CatalogDeps, signal
       placeLabel: first.placeLabel,
       corrected: first.corrected,
       pages,
+      unverified: first.unverified.length,
     };
   }
   return { kind: "failed", why: "catalogue kept changing" };

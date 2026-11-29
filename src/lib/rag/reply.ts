@@ -213,9 +213,12 @@ export interface SearchContext {
 export function searchReply(ctx: SearchContext): Reply {
   const { state, catalog, today } = ctx;
   const dated = !!(state.checkIn && state.checkOut);
+  // Stays the site could not check for these dates (their calendars are not readable now) are left out: say so,
+  // so "nothing free" is never the whole story.
+  const unchecked = dated && catalog.kind === "ok" ? catalog.unverified ?? 0 : 0;
   const head = (placeName?: string) => {
     const f = filtersLine(state, today, placeName);
-    return [...ctx.preface, ...(f ? [f] : [])];
+    return [...ctx.preface, ...(f ? [f] : []), ...(unchecked ? [`I couldn't check availability for ${plural(unchecked, "stay", "stays")} just now, so ${unchecked === 1 ? "it isn't" : "they aren't"} shown. Try again in a moment.`] : [])];
   };
   const place = catalog.kind === "ok" && catalog.scope === "place" ? catalog.placeName : undefined;
   const chips = filterChips(state, today, place);
