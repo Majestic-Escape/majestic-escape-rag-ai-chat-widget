@@ -218,7 +218,79 @@ async function refusals(): Promise<void> {
   }
 }
 
-refusals().then(
+// ─── Start fresh (the real hook, a stub server) ─────────────────────────────
+//
+// The stub answers every start with the same open conversation, the way the
+// real server did before support:end existed: a start alone can't clear it.
+async function startFresh(): Promise<void> {
+  console.log("start fresh in Support");
+  const server = createServer();
+  const io = new IOServer(server);
+  const seen: string[] = [];
+  let endReply: { ok: boolean; error?: string } = { ok: true };
+  const peers: { emit: (event: string, payload: unknown) => void }[] = [];
+  io.of("/support").on("connection", (s) => {
+    peers.push(s);
+    s.on("support:start", () => {
+      seen.push("start");
+      s.emit("support:joined", {
+        conversationId: "c1",
+        history: [{ _id: "m1", from: "user", authorId: null, authorName: null, text: "hi", createdAt: new Date().toISOString() }],
+        status: "open",
+        assignedAdminId: null,
+        assignedAdminName: "Ops",
+        rating: null,
+        awaitingRating: false,
+      });
+    });
+    s.on("support:end", (payload: { conversationId?: string }, ack: (r: unknown) => void) => {
+      seen.push(`end:${payload?.conversationId}`);
+      ack(endReply);
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  (browser.window as { MAJESTIC_CHAT_BACKEND: string }).MAJESTIC_CHAT_BACKEND = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  let chat!: UseSupportChat;
+  function Probe() {
+    chat = useSupportChat();
+    return null;
+  }
+  renderToString(createElement(Probe));
+  const settle = () => sleep(400);
+  try {
+    chat.connect();
+    await settle();
+    check("joins the open conversation on connect", seen.join() === "start", seen);
+
+    seen.length = 0;
+    endReply = { ok: false, error: "simulated" };
+    chat.startNewConversation();
+    await settle();
+    check("an open conversation is ended first; if that fails, no start (the thread stays as it is)", seen.join() === "end:c1", seen);
+
+    seen.length = 0;
+    endReply = { ok: true };
+    chat.startNewConversation();
+    await settle();
+    check("ended, then a start (the server now answers with a draft)", seen.join() === "end:c1,start", seen);
+
+    seen.length = 0;
+    peers[peers.length - 1].emit("support:status", { conversationId: "c1", status: "resolved", fresh: true });
+    await settle();
+    check("another tab's fresh start: this tab follows with a start of its own", seen.join() === "start", seen);
+
+    seen.length = 0;
+    peers[peers.length - 1].emit("support:status", { conversationId: "c1", status: "resolved" });
+    await settle();
+    check("an agent's resolve is not a fresh start (no start: the rating prompt shows)", seen.length === 0, seen);
+  } finally {
+    chat.disconnect();
+    io.close();
+    server.close();
+  }
+}
+
+refusals().then(startFresh).then(
   () => {
     console.log(`\n${passed} passed, ${failed} failed`);
     process.exit(failed ? 1 : 0);

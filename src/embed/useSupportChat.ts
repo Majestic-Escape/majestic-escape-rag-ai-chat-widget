@@ -97,6 +97,7 @@ export interface UseSupportChat {
 
 const NOT_CONNECTED = "Not connected to support yet — please wait a moment.";
 const CLOSED = "This conversation has been closed. Start a new one to continue.";
+const FRESH_FAILED = "Couldn't start a fresh chat. Please try again.";
 const RATE_LIMITED = "Too many chats from your network right now. Please reload the page in a few minutes.";
 
 export function useSupportChat(options: UseSupportChatOptions = {}): UseSupportChat {
@@ -246,6 +247,17 @@ export function useSupportChat(options: UseSupportChatOptions = {}): UseSupportC
     setPeerTyping(false);
     setJoined(false);
   }, [setStatusBoth]);
+
+  // Clears the thread and joins again (a draft once nothing is open on the server).
+  const rejoinFresh = useCallback(
+    (sock: Socket) => {
+      resetConversationState();
+      // Hold events until the new join, like a fresh connection.
+      attachedRef.current = false;
+      sock.emit("support:start", {});
+    },
+    [resetConversationState]
+  );
 
   const connect = useCallback(() => {
     // A socket already exists (connected, connecting, OR reconnecting). Never
@@ -410,8 +422,14 @@ export function useSupportChat(options: UseSupportChatOptions = {}): UseSupportC
           status: Status;
           assignedAdminId?: string | null;
           assignedAdminName?: string | null;
+          fresh?: boolean;
         }) => {
           if (payload.conversationId !== conversationIdRef.current) return;
+          // The customer started fresh (here or in another tab): follow, no rating prompt.
+          if (payload.status === "resolved" && payload.fresh === true) {
+            rejoinFresh(sock);
+            return;
+          }
           setStatusBoth(payload.status);
           setPeerTyping(false);
           if (payload.assignedAdminName !== undefined) setAssignedAdminName(payload.assignedAdminName ?? null);
@@ -455,7 +473,7 @@ export function useSupportChat(options: UseSupportChatOptions = {}): UseSupportC
     };
     document.addEventListener("visibilitychange", onVisible);
     visHandlerRef.current = onVisible;
-  }, [reconcileOutbox, setStatusBoth]);
+  }, [reconcileOutbox, setStatusBoth, rejoinFresh]);
 
   const disconnect = useCallback(() => {
     if (visHandlerRef.current) {
@@ -613,32 +631,43 @@ export function useSupportChat(options: UseSupportChatOptions = {}): UseSupportC
     setAwaitingRating(false);
   }, []);
 
-  // Starts a fresh conversation. If the user is currently looking at a
-  // resolved-unrated conversation, we wait for the rating-dismissed ack
-  // before emitting `support:start` — otherwise an older server's
-  // onUserConnect re-finds the still-unrated conversation and replays the
-  // rating prompt (the Skip button "doesn't advance" race). Current servers
-  // run both in order anyway.
+  // Starts a fresh conversation. An open one is closed on the server first:
+  // a start alone re-joins it and its whole history comes back. The thread
+  // clears when that close is confirmed (its "fresh" status event or the ack,
+  // whichever comes first); if it fails, nothing changes and the person is told.
+  // If the user is currently looking at a resolved-unrated conversation, we
+  // wait for the rating-dismissed ack before emitting `support:start` —
+  // otherwise an older server's onUserConnect re-finds the still-unrated
+  // conversation and replays the rating prompt (the Skip button "doesn't
+  // advance" race). Current servers run both in order anyway.
   const startNewConversation = useCallback(() => {
     const sock = socketRef.current;
     if (!sock?.connected) return;
     const wasAwaitingRating = statusRef.current === "resolved" && awaitingRating;
     const conversationId = conversationIdRef.current;
 
-    resetConversationState();
-    // Hold events until the new join, like a fresh connection.
-    attachedRef.current = false;
+    if (conversationId && statusRef.current !== "resolved") {
+      setError(null);
+      sock.timeout(ACK_TIMEOUT_MS).emit("support:end", { conversationId }, (err: Error | null, ack: { ok?: boolean } | undefined) => {
+        if (socketRef.current !== sock || conversationIdRef.current !== conversationId) return; // already moved on
+        if (err || !ack?.ok) setError(FRESH_FAILED);
+        else rejoinFresh(sock);
+      });
+      return;
+    }
 
     if (wasAwaitingRating && conversationId) {
+      resetConversationState();
+      attachedRef.current = false;
       sock.emit("support:rating-dismissed", { conversationId }, () => {
         // Even if the ack errored, still try to start a new convo —
         // the user has unambiguously asked to move on.
         if (socketRef.current === sock) sock.emit("support:start", {});
       });
     } else {
-      sock.emit("support:start", {});
+      rejoinFresh(sock);
     }
-  }, [awaitingRating, resetConversationState]);
+  }, [awaitingRating, resetConversationState, rejoinFresh]);
 
   const forget = useCallback(() => {
     disconnect();

@@ -1050,7 +1050,7 @@ const MainMenuDrawer: React.FC<MainMenuDrawerProps> = ({
             </p>
             <p className="text-[12px] text-stone leading-relaxed mb-4">
               {mode === "support"
-                ? "Your support history will still be saved on the server. This only clears the visible thread."
+                ? "This closes your chat with our support team and clears it here. They keep a copy, and your next message starts a new chat."
                 : "Your messages and filters will be cleared, here and the next time you open the chat."}
             </p>
             {mode === "support" && pendingCount > 0 && (
@@ -2181,7 +2181,7 @@ export const ChatWidget: React.FC = () => {
           // support socket, so there is genuinely nothing to reset.
           canStartFresh={!needsLoginForSupport && (effectiveMode !== "support" || hasUserMessage)}
           pendingCount={support.pendingCount}
-          mode={mode}
+          mode={effectiveMode}
           onClose={() => setMenuOpen(false)}
           onPrompt={(text) => {
             // Defence in depth: the drawer already hides prompt tiles when the
