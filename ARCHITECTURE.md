@@ -272,6 +272,11 @@ activeKey removed, the customer gets the rating prompt
     │
     ▼
 customer rates (only while resolved, only the owner) or skips (owner only)
+
+customer's "Start fresh" on an open conversation → support:end (owner only): status resolved
+with ratingDismissedAt (no rating prompt), activeKey removed, a system line "<first name>
+started a fresh chat and closed this conversation", the same agent events as a resolve, and
+`fresh: true` on its support:status so the customer's other tabs follow; then a start → draft
 ```
 
 Old bundles and conversations created before this change keep working: a conversation with no customer message is simply not listed until one arrives; documents without `rev` / `activeKey` / `seq` behave as before (reads "read all", unread counts start from the stored value).
@@ -282,11 +287,11 @@ Old bundles and conversations created before this change keep working: a convers
 
 - **Per socket, in order.** A socket's lifecycle events (join, start, message, admin actions, rating) run one at a time in a bounded queue (≤ 32 waiting; a task that waited > 15 s is dropped unstarted with an error ack). Starts are never dropped below the per-socket limit — at most one runs and one waits, and every start is answered. The connection-time join answers the client's first `support:start`.
 - **Locks.** The identity lock and the guest lock are held until the holder's database work settles (never released on a timer); work under a lock uses `maxTimeMS` 5000; a waiter gives up after 10 s with "busy — try again".
-- **Conditional writes.** Every write carries ownership and expected state in its filter (customer append: owner and not resolved; assign: CAS on the previous assignee; resolve: not resolved; reopen: resolved; rate: owner and resolved; rating-dismissed: owner). Zero matches → an explicit error, nothing written.
+- **Conditional writes.** Every write carries ownership and expected state in its filter (customer append: owner and not resolved; assign: CAS on the previous assignee; resolve: not resolved; reopen: resolved; rate: owner and resolved; rating-dismissed: owner; end: owner and not resolved). Zero matches → an explicit error, nothing written.
 - **Commit order.** Each mutation increments `rev` in the same atomic update; messages carry `seq` (= that `rev`) and customer messages a running `userIdx`. Admin events and rows carry `rev` plus absolute state, so the inbox keeps the highest `rev` and never counts on its own. Unread = `userMsgs − readUserIdx.admin`, exact past the 500-message ring. Admin read receipts send `{seq, messageId}`; the server accepts them only if that message is in this conversation and advances with `$max` (a late, older receipt can't restore unread).
 - **Dedupe window.** `clientMessageId` is checked inside the append's filter. Every append to a conversation — customer, agent, system, auto — is capped at 120 per minute per conversation, so the 500-message ring always holds at least the last 2 minutes: a resend with the same id within 2 minutes is answered with the original (`duplicate: true`, no broadcast, no unread, no auto-ack); the same id with different text is refused.
 - **Light events.** `support:typing` only into a room the socket is in (no DB read), 10 per 10 s; `support:read` 30/min; `support:fetch-history` 10/min; `support:admin-more` 30/min.
-- **Per-socket abuse limits.** A customer socket may send `support:start` and `support:rating-dismissed` 10 times a minute each (`SUPPORT_STARTS_PER_SOCKET_PER_MINUTE`, `SUPPORT_RATING_DISMISSALS_PER_SOCKET_PER_MINUTE`); past that each one is answered with an error ack (if it has one) and runs nothing. Agents are never limited: the console refreshes its inbox with starts, up to one every 3 s.
+- **Per-socket abuse limits.** A customer socket may send `support:start`, `support:end` and `support:rating-dismissed` 10 times a minute each (`SUPPORT_STARTS_PER_SOCKET_PER_MINUTE` for both starts and ends, `SUPPORT_RATING_DISMISSALS_PER_SOCKET_PER_MINUTE`); past that each one is answered with an error ack (if it has one) and runs nothing. Agents are never limited: the console refreshes its inbox with starts, up to one every 3 s.
 - **History.** `support:fetch-history` authorises in the read's own filter, joins the room, then reads — never joins first.
 
 ### Where every message is stored
@@ -316,7 +321,7 @@ The client renders these as **regular agent bubbles** — `toLocal()` maps `{fro
 - `support:started` is taken when the tab has nothing else open (a draft, the same conversation, or a resolved one it was showing).
 - Joins and starts merge the server history into the thread (`mergeInto` in [`src/embed/supportThread.ts`](src/embed/supportThread.ts)): bubbles on screen keep their React key, so an echo never re-fades its bubble.
 - Outbox (≤ 20): a send with no answer in 10 s (or a dropped connection) becomes "Delivery not confirmed"; after a reconnect it is resent automatically **once**, with the same id, only within 2 minutes of the first send, only into the conversation it targeted (a draft message only into a draft), and only if the rejoin's history lacks it. A refusal returns the text to the message box when it is empty, otherwise the bubble shows "Not sent · Retry · Remove". A manual retry the server can no longer deduplicate asks "This may already have been delivered" first and goes as a new message.
-- "Start fresh" is hidden in Support until the customer has written something, and warns when messages are still unconfirmed.
+- "Start fresh" is hidden in Support until the customer has written something, and warns when messages are still unconfirmed. On an open conversation it sends `support:end` and clears the thread only once that is confirmed (the `fresh` status event or the ack); a start alone would re-join the same open conversation and bring its history back (the bug until 2026-12-05). If the end fails, the thread stays and the panel says so. A tab that receives `support:status` with `fresh: true` follows into a draft.
 - A `rate_limited` handshake refusal is terminal for the page load, like `support_disabled` (no reconnect, not on tab focus, not on reopen); the panel says to reload in a few minutes.
 
 ### Socket events at a glance
@@ -332,7 +337,8 @@ The client renders these as **regular agent bubbles** — `toLocal()` maps `{fro
 | `support:assign` / `support:resolve` / `support:reopen` | admin → server | `{conversationId}` (ack `{ok}`) | take / close / re-open (reopen is refused while the customer has another open conversation) |
 | `support:rate` | customer → server | `{conversationId, stars, comment?}` (ack) | rating, only while resolved |
 | `support:rating-dismissed` | customer → server | `{conversationId}` (ack `{ok}`) | skip the rating prompt (owner only; 10/min per socket) |
-| `support:status` | server → room + identity | `{conversationId, status, assignedAdminId?, assignedAdminName?}` | lifecycle change |
+| `support:end` | customer → server | `{conversationId}` (ack `{ok}`) | "Start fresh": close the customer's own open conversation, no rating asked (owner only; 10/min per socket); already resolved → only the rating prompt is skipped |
+| `support:status` | server → room + identity | `{conversationId, status, assignedAdminId?, assignedAdminName?, fresh?}` | lifecycle change; `fresh: true` = the customer started fresh (their tabs follow into a draft, no rating prompt) |
 | `support:rated` | server → room | `{conversationId, rating}` | rating recorded |
 | `support:admin-init` | server → admin | `{conversations: Row[], hasMore, openCount}` | first inbox page (50, conversations with a human message, newest first) |
 | `support:admin-more` | admin → server | `{before: {updatedAt: ISO, id}}`; ack `{ok, conversations, hasMore, openCount}` | next inbox page by cursor |

@@ -97,7 +97,7 @@ interface AuditEntry {
   conversationId: ObjectId;
   actorId: ObjectId | null;
   actorName: string | null;
-  action: "assign" | "handover" | "resolve" | "reopen" | "rate" | "delete";
+  action: "assign" | "handover" | "resolve" | "reopen" | "rate" | "delete" | "end";
   details?: Record<string, unknown>;
   ts: Date;
 }
@@ -884,6 +884,23 @@ export function mountSupportNamespace(io: IOServer): void {
         );
     });
 
+    // The widget's "Start fresh": the customer closes their open conversation,
+    // then starts (a draft). A start alone re-joins the open one, history and all.
+    socket.on("support:end", (payload: unknown, ack: unknown) => {
+      const reply = ackOf(ack);
+      if (overLimit("end", "SUPPORT_STARTS_PER_SOCKET_PER_MINUTE")) {
+        reply({ ok: false, error: "Too many requests. Try again in a moment." });
+        return;
+      }
+      state.queue.run(() => handleEnd(ns, socket, payload)).then(
+        () => reply({ ok: true }),
+        (err) => {
+          console.error("[support] end error", err);
+          reply({ ok: false, error: (err as Error).message });
+        }
+      );
+    });
+
     socket.on("disconnect", () => {
       // Rooms are cleaned up by Socket.IO automatically.
       for (const t of state.timers) clearTimeout(t);
@@ -1585,6 +1602,66 @@ async function handleResolve(ns: Namespace, socket: Socket, payload: unknown): P
   });
   await archiveMessage(archive, conversationId, saved);
   await logAudit({ conversationId, actorId: agent.id, actorName: agent.name, action: "resolve" });
+}
+
+// ─── Start fresh (customer) ──────────────────────────────────────────────────
+
+// The customer closes their own open conversation and is not asked for a
+// rating. Agents see it resolved, with a line saying so, and can reopen it.
+async function handleEnd(ns: Namespace, socket: Socket, payload: unknown): Promise<void> {
+  const ctx = ctxOf(socket);
+  const owner = ctx.isAdmin ? null : ownerFilterOf(ctx);
+  if (!owner) throw new Error("not your conversation");
+  const conversationId = safeConversationId(payloadOf(payload).conversationId);
+  const id = String(conversationId);
+  const { chats, archive } = await getCollections();
+
+  checkConversationRate(id);
+  const name = await customerName(socket);
+  const now = new Date();
+  const systemMessage: SupportMessage = {
+    _id: new ObjectId(),
+    from: "system",
+    authorId: null,
+    authorName: null,
+    text: `${name?.first ?? "The customer"} started a fresh chat and closed this conversation`,
+    kind: "resolve",
+    createdAt: now,
+    readBy: [],
+  };
+  const post = await appendMessage(chats, conversationId, systemMessage, {
+    filter: { ...owner, status: { $ne: "resolved" } },
+    set: { status: "resolved", resolvedAt: now, ratingDismissedAt: now },
+    unset: ["activeKey"],
+    bumpUpdatedAt: true,
+  });
+  if (!post) {
+    // Already closed (an agent resolved it a moment ago): the start that
+    // follows still gives a draft, not the rating prompt.
+    const done = await chats.updateOne(
+      { _id: conversationId, ...owner, status: "resolved" },
+      { $set: { ratingDismissedAt: now } },
+      { maxTimeMS: WRITE_MAX_TIME_MS }
+    );
+    if (done.matchedCount === 0) throw new Error("not your conversation");
+    return;
+  }
+
+  const saved = storedMessage(post, systemMessage);
+  // `fresh`: the customer's other tabs follow into a new chat (no rating prompt).
+  toConversation(ns, post).emit("support:status", { conversationId: id, status: "resolved", resolvedAt: now, fresh: true });
+  toConversation(ns, post).emit("support:message", { conversationId: id, message: saved });
+  ns.to(ADMINS_ROOM).emit("support:conversation-updated", {
+    conversationId: id,
+    lastMessage: previewOf(saved),
+    status: "resolved",
+    resolvedAt: now,
+    unread: post.unreadCounts?.admin ?? 0,
+    updatedAt: post.updatedAt,
+    rev: post.rev ?? 0,
+  });
+  await archiveMessage(archive, conversationId, saved);
+  await logAudit({ conversationId, actorId: safeUserIdFromJwt(ctx.jwt), actorName: name?.first ?? null, action: "end" });
 }
 
 // ─── Reopen ──────────────────────────────────────────────────────────────────

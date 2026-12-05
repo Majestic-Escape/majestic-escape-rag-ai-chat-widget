@@ -313,6 +313,7 @@ async function a0Malformed(): Promise<void> {
     "support:rate",
     "support:fetch-history",
     "support:rating-dismissed",
+    "support:end",
     "support:admin-more",
   ];
   const unhandledBefore = unhandled.length;
@@ -615,6 +616,83 @@ async function lifeStarts(): Promise<void> {
   const recovered = r.socket ? await nextEvent(r.socket, "support:joined", 4000) : undefined;
   clearHooks();
   check("WS-LIFE-04 a failed connect-time join is reported and the next start answers", !!errEvent && recovered?.conversationId === null, { errEvent, recovered });
+}
+
+async function lifeFresh(): Promise<void> {
+  console.log("\nWS-FRESH-01 Start fresh in Support closes the open conversation; the next start is a draft");
+  const u = await makeUser("Freda", "Fresh");
+  const admin = await adminConn();
+  const { c, id } = await startConversation(u, "please help");
+  await emitAck(admin.socket!, "support:assign", { conversationId: id });
+  await emitAck(c.socket!, "support:message", { conversationId: id, text: "second words", clientMessageId: "c_fresh_2" });
+  const tab = await customer(u);
+  const tabJoined = await joinedOf(tab);
+  check("WS-FRESH-01 before: a start re-joins the open conversation with its history (why a start alone can't clear it)", tabJoined?.conversationId === id && tabJoined?.history?.length >= 2, tabJoined);
+
+  const agentStatus = nextEvent(admin.socket!, "support:status", 4000, (p) => p?.conversationId === id);
+  const agentLine = nextEvent(admin.socket!, "support:message", 4000, (p) => p?.conversationId === id && p?.message?.from === "system");
+  const agentRow = nextEvent(admin.socket!, "support:conversation-updated", 4000, (p) => p?.conversationId === id && p?.status === "resolved");
+  const tabStatus = nextEvent(tab.socket!, "support:status", 4000, (p) => p?.conversationId === id);
+  const ack = await emitAck(c.socket!, "support:end", { conversationId: id });
+  const doc = await chatsColl().findOne({ _id: new ObjectId(id) });
+  const last = doc?.messages?.slice(-1)[0];
+  check("WS-FRESH-01 the customer's end is acknowledged", ack?.ok === true, ack);
+  check(
+    "WS-FRESH-01 stored: resolved, no rating asked, active key gone, one system line naming the customer",
+    doc?.status === "resolved" && !!doc?.resolvedAt && !!doc?.ratingDismissedAt && doc?.activeKey === undefined && doc?.rating === null &&
+      last?.from === "system" && last?.kind === "resolve" && last?.text === "Freda started a fresh chat and closed this conversation",
+    { status: doc?.status, dismissed: doc?.ratingDismissedAt, key: doc?.activeKey, last }
+  );
+  const [s, line, row, ts] = await Promise.all([agentStatus, agentLine, agentRow, tabStatus]);
+  check("WS-FRESH-01 the agent's open thread turns resolved and shows the line", s?.status === "resolved" && line?.message?.text === last?.text, { s, line });
+  check("WS-FRESH-01 the agents' inbox row turns resolved, with a rev", typeof row?.rev === "number" && row.rev === doc?.rev, { row, rev: doc?.rev });
+  check("WS-FRESH-01 the customer's other tab is told it was a fresh start", ts?.status === "resolved" && ts?.fresh === true, ts);
+  const audit = await db.collection("support_audit").findOne({ conversationId: new ObjectId(id), action: "end" });
+  check("WS-FRESH-01 audited as the customer's end", String(audit?.actorId) === String(u.id) && audit?.actorName === "Freda", audit);
+
+  // (a socket's first start is answered by its connection's join: the widget sends one on connect)
+  const draft = nextEvent(c.socket!, "support:joined", 4000);
+  c.socket!.emit("support:start", {});
+  c.socket!.emit("support:start", {});
+  const d = await draft;
+  check("WS-FRESH-02 the start after it is an empty draft (the bug: it re-joined the open conversation)", d?.conversationId === null && d?.history?.length === 0 && d?.awaitingRating === false, d);
+  c.socket!.disconnect();
+  const reload = await customer(u);
+  const r = await joinedOf(reload);
+  check("WS-FRESH-02 a reload is still an empty draft (no rating prompt either)", r?.conversationId === null && r?.history?.length === 0 && r?.awaitingRating === false, r);
+
+  console.log("\nWS-FRESH-03 the next message starts a new conversation, announced to agents");
+  const announced = nextEvent(admin.socket!, "support:new-conversation", 4000);
+  const next = await emitAck(reload.socket!, "support:message", { conversationId: null, text: "a new question", clientMessageId: "c_fresh_3" });
+  const fresh = await announced;
+  check("WS-FRESH-03 a different conversation, in the inbox as new", next?.ok === true && next?.conversationId !== id && fresh?.conversationId === next?.conversationId, { next, fresh });
+  const reopen = await emitAck(admin.socket!, "support:reopen", { conversationId: id });
+  check("WS-FRESH-03 the closed one can't be reopened while the new one is open (one per customer)", reopen?.ok === false && /already has an open conversation/.test(reopen?.error ?? ""), reopen);
+
+  console.log("\nWS-FRESH-04 only the owner can end, and only their own conversation");
+  const other = await makeUser("Otto", "Other");
+  const { c: oc, id: otherId } = await startConversation(other, "mine");
+  const before = await snapshot();
+  const byStranger = await emitAck(reload.socket!, "support:end", { conversationId: otherId });
+  const byAgent = await emitAck(admin.socket!, "support:end", { conversationId: otherId });
+  check("WS-FRESH-04 another customer and an agent are refused, nothing written", byStranger?.ok === false && byAgent?.ok === false && before === (await snapshot()), { byStranger, byAgent });
+  const missing = await emitAck(oc.socket!, "support:end", { conversationId: String(new ObjectId()) });
+  check("WS-FRESH-04 an unknown conversation is refused", missing?.ok === false, missing);
+
+  console.log("\nWS-FRESH-05 an agent resolved it a moment earlier: still a draft, no rating prompt");
+  await emitAck(admin.socket!, "support:assign", { conversationId: otherId });
+  await emitAck(admin.socket!, "support:resolve", { conversationId: otherId });
+  const late = await emitAck(oc.socket!, "support:end", { conversationId: otherId });
+  const lateDraft = nextEvent(oc.socket!, "support:joined", 4000);
+  oc.socket!.emit("support:start", {});
+  oc.socket!.emit("support:start", {});
+  const ld = await lateDraft;
+  const lateDoc = await chatsColl().findOne({ _id: new ObjectId(otherId) });
+  check(
+    "WS-FRESH-05 acknowledged, the rating prompt skipped, the agent's resolve line kept as the last line",
+    late?.ok === true && ld?.conversationId === null && !!lateDoc?.ratingDismissedAt && /marked resolved/.test(lateDoc?.messages?.slice(-1)[0]?.text ?? ""),
+    { late, ld, last: lateDoc?.messages?.slice(-1)[0]?.text }
+  );
 }
 
 async function lifeCrash(): Promise<void> {
@@ -1484,6 +1562,19 @@ async function limitsSocket(): Promise<void> {
   const doc = await chatsColl().findOne({ _id: new ObjectId(id) });
   check("WS-LIMIT-05 10 dismissals in a minute are written", acks.every((a) => a?.ok === true), acks);
   check("WS-LIMIT-05 the 11th is answered with an error and writes nothing", extra?.ok === false && doc?.ratingDismissedAt === null, { extra, at: doc?.ratingDismissedAt });
+
+  console.log("\nWS-LIMIT-07 per socket: 10 support:end a minute");
+  const e = await makeUser("Enzo", "End");
+  const { c: ec } = await startConversation(e);
+  const ends: any[] = [];
+  // a foreign id: refused by ownership, but each one still costs the server a read
+  for (let i = 0; i < 10; i++) ends.push(await emitAck(ec.socket!, "support:end", { conversationId: String(new ObjectId()) }));
+  const eleventhEnd = await emitAck(ec.socket!, "support:end", { conversationId: String(new ObjectId()) });
+  check(
+    "WS-LIMIT-07 10 ends run (each refused by ownership); the 11th is refused by the limit",
+    ends.every((a) => a?.ok === false && /not your conversation/.test(a?.error ?? "")) && eleventhEnd?.ok === false && /Too many requests/.test(eleventhEnd?.error ?? ""),
+    { ends: ends.slice(0, 2), eleventhEnd }
+  );
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -1526,6 +1617,7 @@ async function main(): Promise<void> {
     ["life-multi", lifeMultiProcess],
     ["life-tabs", lifeDraftTabs],
     ["life-starts", lifeStarts],
+    ["life-fresh", lifeFresh],
     ["life-crash", lifeCrash],
     ["idem", idempotency],
     ["race", races],
