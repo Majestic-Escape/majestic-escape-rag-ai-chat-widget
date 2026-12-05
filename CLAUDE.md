@@ -44,7 +44,7 @@ You're working on `majestic-escape-rag-ai-chat-widget` — a Next.js 15 service 
 
 ```bash
 npm run dev            # tsx server.ts — Next + Socket.IO + workers, port 3003
-npm run build          # build:embed (vite) → next build → build:server (esbuild). Railway runs this.
+npm run build          # build:embed (vite) → next build → build:server (esbuild). Each release runs this on the servers.
 npm run build:embed    # vite build → public/embed/widget.js (~92 kB gzipped)
 npm run build:server   # esbuild server.ts + src/** → dist/server.cjs
 npm start              # NODE_ENV=production node dist/server.cjs (precompiled — NOT tsx)
@@ -73,9 +73,9 @@ There's no `npm test` or lint config beyond `next lint`. The `verify:*` scripts 
 | 3003 | **chat widget (this repo)** | `majestic-escape-rag-ai-chat-widget` | RAG chatbot + standalone embed bundle |
 | 5005 | server.me backend | `server.me` (Express + Mongoose) | Properties, auth, bookings |
 
-Never bind to 3000/3001/3002/5005 from this repo. The chatbot's port (3003) is overridable via `PORT` env (Railway injects its own in prod), but the consumer sites' dev defaults assume 3003.
+Never bind to 3000/3001/3002/5005 from this repo. The chatbot's port (3003) is overridable via `PORT` env (production listens on 3003 too), but the consumer sites' dev defaults assume 3003.
 
-**Production reminder**: ports are dev-only. Each service runs in its own container in prod with its own port assigned by the host platform. See [`RAILWAY_DEPLOYMENT.md` § 0](RAILWAY_DEPLOYMENT.md) for the production / staging env-var checklist that actually matters.
+**Production reminder**: in production every service runs on our two Oracle servers on these same ports, behind Caddy. See [`DEPLOYMENT.md`](DEPLOYMENT.md) for the env-var checklist that actually matters.
 
 ## Conventions
 
@@ -85,7 +85,7 @@ The customer site (`user.website`) is owned by another developer. Phase A reduce
 
 ### The bundle is loaded cross-origin
 
-The widget runs on `chat.majesticescape.in` and is loaded onto `majesticescape.in`. Two consequences:
+The widget runs on `support.majesticescape.in` and is loaded onto `majesticescape.in`. Two consequences:
 
 1. **CORS matters**. `src/middleware.ts` handles preflights for `/api/chat/*`. Socket.IO CORS is set in `server.ts`. Both echo the request origin in dev (`NODE_ENV !== production`) and respect `ALLOWED_ORIGINS` in prod.
 2. **`localStorage` is the host page's localStorage**, not the widget origin's. JWT reads work because the script runs in the host's window. Don't try to read cookies from the widget origin.
@@ -210,7 +210,7 @@ Keep it server-side, persisted, and templated.
 (esbuild). It used to run `tsx server.ts`, i.e. a TypeScript compiler stayed
 resident for the life of the process. Removing it cut idle RSS by **25%**
 (197 MB → 148 MB measured locally, A-B-A'd against machine drift), which matters
-because Railway bills this service overwhelmingly for memory. A useful side
+because this service shares each server's memory with the other apps. A useful side
 effect: production no longer depends on a devDependency at *runtime*.
 
 Two things will silently break it:
@@ -230,7 +230,7 @@ Two things will silently break it:
    scope`. `tsx` hides both behind its `require` interop. Don't "modernise" the
    build to ESM without re-running the boot test.
 
-`dist/` is gitignored; Railway regenerates it via `npm run build`. If you change
+`dist/` is gitignored; each release rebuilds it with `npm run build`. If you change
 `server.ts` or anything it imports, `npm run build:server` before `npm start`, or
 you'll run a stale bundle and wonder why your change did nothing.
 
@@ -414,7 +414,7 @@ The owner asked for WhatsApp-like room for messages: the panel had a 113 px head
 
 ### Result-card photos come from the CDN variants (2026-11-29)
 
-`property.photos[0]` is the original upload on Spaces (often 1-2.5 MB). Cards are 288 px wide, so they load the WebP display size the server renders at upload (`src/embed/spacesImage.ts`: w320 at 1x, w640 at 2x+, ~20-75 KB), the same URL scheme as `user.website/src/lib/spaces-image.js`, checked against a copy of the shared vectors (`npm run verify:card-images`, `scripts/fixtures/image-variant-vectors.json`: keep in step with server.me / user.website). Non-Spaces URLs pass through; if a variant 404s, `onError` drops the srcset and shows the original once (no loop). Before this, the first card sat grey for seconds on phones and a result set cost ~15 MB of CDN egress.
+`property.photos[0]` is the original upload in the photo bucket (often 1-2.5 MB; Cloudflare R2 since 2026-12, served from `media.majesticescape.in`). Cards are 288 px wide, so they load the WebP display size the server renders at upload (`src/embed/spacesImage.ts`: w320 at 1x, w640 at 2x+, ~20-75 KB), the same URL scheme as `user.website/src/lib/spaces-image.js`, checked against a copy of the shared vectors (`npm run verify:card-images`, `scripts/fixtures/image-variant-vectors.json`: keep in step with server.me / user.website). Other URLs pass through; if a variant 404s, `onError` drops the srcset and shows the original once (no loop). Before this, the first card sat grey for seconds on phones and a result set cost ~15 MB of CDN egress.
 
 ### The message box is never `disabled`, and open/close never flickers
 
@@ -439,9 +439,9 @@ On phones and tablets the open panel owns a history entry (the Back sentinel), a
 
 The panel is a modal dialog (`role="dialog"`, `aria-modal`, labelled by the header title): opening moves focus to the panel itself (never the message box — that would pop the phone keyboard), Tab/Shift+Tab loop inside it, and Esc closes it (unless the menu is open, which closes first) without the key reaching the host page. On close, focus returns to the launcher only after a keyboard close (Esc, or Enter/Space on the close button); after a tap, click or Back gesture it's just released — moving it from the message box would light the launcher's `:focus-visible` ring on phones. The menu drawer does the same for its own open/close and is `inert` + `invisible` while closed.
 
-### Railway does NOT inject user env vars during build
+### Env vars are not available during the build
 
-Railway's Nixpacks build only ARGs Railway-system vars (`RAILWAY_*`, `CI`, etc.) into the Dockerfile — **user-defined vars like `MONGODB_URI` are NOT available during `next build`**. Anything that reads `process.env.MONGODB_URI` (or any other secret) at module-load time will see `undefined` during the build's "Collecting page data" pass and crash. The fix is to make the access lazy: defer the `new MongoClient(uri)` until the first runtime `await`. See `src/lib/mongodb.ts` — the default export is a thenable, not an eager Promise. Don't revert that to the eager pattern; it'll work locally (where `.env.local` is loaded) but blow up on Railway. Same principle applies to any new module-level service init.
+The release script builds without the service's settings: `/etc/majestic/widget.env` is read only when the service starts. So **user-defined vars like `MONGODB_URI` are NOT available during `next build`**. Anything that reads `process.env.MONGODB_URI` (or any other secret) at module-load time will see `undefined` during the build's "Collecting page data" pass and crash. The fix is to make the access lazy: defer the `new MongoClient(uri)` until the first runtime `await`. See `src/lib/mongodb.ts`: the default export is a thenable, not an eager Promise. Don't revert that to the eager pattern; it works locally (where `.env.local` is loaded) but breaks the production build. Same principle applies to any new module-level service init.
 
 ### Change stream resume token can expire — worker now self-heals
 
@@ -457,7 +457,7 @@ Optional `LLM_CHAIN_HINGLISH` routes Hindi / Hinglish messages (any Devanagari, 
 
 ### Dates are India's, and they live in the search state
 
-`src/lib/rag/dates.ts` computes "today" in `Asia/Kolkata` — never from the server clock (Railway runs in UTC, which is still yesterday in India until 05:30). Dates stay in the per-identity search state until the customer changes them, the state expires (30 idle minutes), or they pass (`revalidate` drops them and the reply says so). The model resolves relative dates from the India date it is given; `crossCheck` refuses dates from a message with no time word, past dates, a lone date, and impossible dates.
+`src/lib/rag/dates.ts` computes "today" in `Asia/Kolkata` — never from the server clock (a server in UTC is still on yesterday in India until 05:30). Dates stay in the per-identity search state until the customer changes them, the state expires (30 idle minutes), or they pass (`revalidate` drops them and the reply says so). The model resolves relative dates from the India date it is given; `crossCheck` refuses dates from a message with no time word, past dates, a lone date, and impossible dates.
 
 ### Input `maxLength` mirrors server `MAX_MESSAGE_CHARS`
 
@@ -465,7 +465,7 @@ The chat input in `src/embed/ChatWidget.tsx` carries `maxLength={2000}` matching
 
 ### Chatbot root path redirects to `majesticescape.in`
 
-`next.config.ts` has an explicit redirect `source: "/" → destination: "https://majesticescape.in"` (307). When the service is hosted on a branded subdomain like `chat.majesticescape.in`, this prevents users who type the URL directly into a browser from seeing the bare Next.js placeholder page. Bundle (`/embed/*`), API (`/api/*`), and Socket.IO (`/socket.io/*`) paths are explicitly NOT matched and continue to serve normally. If you ever change this, make sure the rule is still root-only — broadening to `:path*` would break every API call.
+`next.config.ts` has an explicit redirect `source: "/" → destination: "https://majesticescape.in"` (307). When the service is hosted on a branded subdomain (production: `support.majesticescape.in`), this prevents users who type the URL directly into a browser from seeing the bare Next.js placeholder page. Bundle (`/embed/*`), API (`/api/*`), and Socket.IO (`/socket.io/*`) paths are explicitly NOT matched and continue to serve normally. If you ever change this, make sure the rule is still root-only — broadening to `:path*` would break every API call.
 
 ### Support-socket `connect()` MUST guard on the whole socket, not just `.connected`
 
@@ -510,8 +510,7 @@ When making changes here, remember:
 ## When stuck
 
 1. Check [`ARCHITECTURE.md`](ARCHITECTURE.md) — section numbers map to mental modules.
-2. Check [`DEPLOY_NOW.md`](DEPLOY_NOW.md) — 1-page action checklist for deploying dev → prod (Railway + Vercel). Start here for any deployment question.
-3. Check [`RAILWAY_DEPLOYMENT.md`](RAILWAY_DEPLOYMENT.md) — env vars + deployment quirks. The opening § 0 has the full per-environment env-var matrix. Use as reference for depth.
-4. Check [`docs/PROD_AUDIT.md`](docs/PROD_AUDIT.md) — production readiness audit, why each env var matters, the four mandatory ones, and the smoke-check curls to run after any env change.
-5. The user-facing widget UI lives in `src/embed/`, NOT in `user.website` (that was Phase A; pre-Phase A is irrelevant).
-6. The Atlas Vector Search index is `listing_vector_index` on `listingproperties.embedding`, 3072 dim, cosine. Mismatched dimensions are the most common "chat returns nothing" cause.
+2. Check [`DEPLOYMENT.md`](DEPLOYMENT.md): how production runs on the Oracle servers, the env vars that matter, checks after a change, switches and common fixes. Start here for any deployment question.
+3. Check [`docs/PROD_AUDIT.md`](docs/PROD_AUDIT.md) — production readiness audit, why each env var matters, the four mandatory ones, and the smoke-check curls to run after any env change.
+4. The user-facing widget UI lives in `src/embed/`, NOT in `user.website` (that was Phase A; pre-Phase A is irrelevant).
+5. The Atlas Vector Search index is `listing_vector_index` on `listingproperties.embedding`, 3072 dim, cosine. Mismatched dimensions are the most common "chat returns nothing" cause.

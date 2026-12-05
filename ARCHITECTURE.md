@@ -13,7 +13,7 @@ Majestic Escape needs two chatbot capabilities on its website:
 1. **AI Assistant (RAG)** — answers travel questions ("villas in Goa with a pool") by searching its own property database and replying in natural language.
 2. **Real-time Support chat (user ↔ admin)** — a guest chats live with a Majestic Escape support agent, similar to Intercom.
 
-This repo is a **single Next.js service** that does both. It is meant to be deployed to **Railway** (always-on container, paid plan).
+This repo is a **single Next.js service** that does both. In production it runs as one always-on process on our Oracle servers (see [`DEPLOYMENT.md`](DEPLOYMENT.md)).
 
 There are three other Majestic Escape repos that interact with this one. They are owned by other developers and you should not touch them:
 
@@ -53,12 +53,12 @@ Phase A moved the widget into this repo at [`src/embed/`](src/embed/) and ships 
                              │ HTTP POST/GET (server-side proxy)
                              ▼
 ┌──────────────────────────────────────────────────────────────────┐
-│ THIS SERVICE  (Next.js + Socket.IO, port 3003 / Railway)         │
+│ THIS SERVICE  (Next.js + Socket.IO, port 3003 / Oracle)          │
 │                                                                  │
 │  HTTP routes:                                                    │
 │    POST /api/chat                       — AI chat (SSE stream)   │
 │    GET  /api/chat/history               — restore prior chats    │
-│    GET  /api/health                     — Railway healthcheck    │
+│    GET  /api/health                     — release healthcheck    │
 │    GET  /api/support/conversations/:id/transcript                │
 │    DELETE /api/admin/conversations/:id  — admin only             │
 │    POST /api/admin/embed-all            — admin only, bulk embed │
@@ -100,7 +100,6 @@ Phase A moved the widget into this repo at [`src/embed/`](src/embed/) and ships 
 ```
 majestic-escape-rag-ai-chat-widget/
 ├── server.ts                     ← custom server: Next.js + Socket.IO + workers
-├── railway.json                  ← Railway build/deploy config
 ├── package.json                  ← deps + scripts
 ├── .env.local                    ← local secrets (NOT committed)
 └── src/
@@ -191,12 +190,12 @@ When a user types a message in the widget:
 
 | Symptom | Likely cause | Where to look |
 |---|---|---|
-| Every reply is "Stay search by chat is being upgraded…" | `RAG_PIPELINE` is unset or `safe` | Railway env |
+| Every reply is "Stay search by chat is being upgraded…" | `RAG_PIPELINE` is unset or `safe` | `/etc/majestic/widget.env` |
 | "I couldn't process that just now" | Both model attempts failed (retired model id, timeout, bad JSON) | log line `{"t":"rag", …, "llm":{…}}`; `LLM_CHAIN` |
 | "I'm getting a lot of questions right now" | `DAILY_AI_LIMIT_GLOBAL` reached, or the `ai_usage` counter is unreadable | `ai_usage` collection |
 | Drafting: "I couldn't read that just now. Your filters are unchanged; use the filter buttons." for every typed message | Claude is resting: out of credit / spend limit (10 min), overloaded (30 s), rate-limited (retry-after), or no `ANTHROPIC_API_KEY` | log `[llm] anthropic:claude-haiku-5-5: … paused 10 min`; Anthropic Console credits; it recovers by itself on the first message after the rest |
 | Drafting: "I couldn't turn that into filters…" | The model answered valid JSON with nothing usable (`FIXED.draft_other`) | log `why: "unusable_reading"` |
-| Typed messages get "Use the filter buttons to set your search." | `RAG_AI_DRAFT` is not `on` (drafting off: the intended rollback) | Railway env |
+| Typed messages get "Use the filter buttons to set your search." | `RAG_AI_DRAFT` is not `on` (drafting off: the intended rollback) | `/etc/majestic/widget.env` |
 | "Search is temporarily unavailable" | `server.me` search returned a non-200 or an unexpected shape | `CATALOG_API_URL`; `npm run verify:rag` against a fresh `node scripts/capture-search-contract.mjs` |
 | A clarifying question after a clear message | A cross-check was too strict for that phrasing | add the message to `eval/golden/dev`, then `npm run eval:rag -- --live --only <id>` |
 | 429 immediately | Rate-limit bucket still active | [rateLimit.ts](src/lib/rateLimit.ts) — buckets reset on process restart |
@@ -379,14 +378,14 @@ If embeddings get corrupted or you change the prompt and want everything reindex
 
 ```bash
 # Get an admin JWT first (login on admin.site, copy from localStorage)
-curl -X POST https://chat-rag.majesticescape.in/api/admin/embed-all \
+curl -X POST https://support.majesticescape.in/api/admin/embed-all \
   -H "Authorization: Bearer <admin-jwt>"
 ```
 
 Or for one property:
 
 ```bash
-curl -X POST https://chat-rag.majesticescape.in/api/admin/embed/<propertyId> \
+curl -X POST https://support.majesticescape.in/api/admin/embed/<propertyId> \
   -H "Authorization: Bearer <admin-jwt>"
 ```
 
@@ -438,7 +437,7 @@ Every admin action — `assign`, `handover`, `resolve`, `reopen`, `rate`, `delet
 
 ## 9. Environment variables
 
-Stored locally in `.env.local`. In production, set on Railway → service → Variables.
+Stored locally in `.env.local`. In production they live on the servers in `/etc/majestic/widget.env` (see [`DEPLOYMENT.md`](DEPLOYMENT.md)).
 
 ```bash
 # Required
@@ -466,7 +465,7 @@ NEXT_PUBLIC_PROPERTY_BASE_URL=https://majesticescape.in
 NEXT_PUBLIC_SUPPORT_SOCKET_URL=           # leave blank in prod (uses same origin)
 
 # Server
-PORT=3003                                 # Railway sets this; locally we pin 3003
+PORT=3003                                 # 3003 locally and on the servers
 ```
 
 ---
@@ -507,18 +506,18 @@ Edit `buildContext` in [src/app/api/chat/route.ts](src/app/api/chat/route.ts) AN
 
 ### "I want to enforce a stricter daily AI limit"
 
-Set `DAILY_AI_LIMIT_USER` / `DAILY_AI_LIMIT_IP` in Railway. Restart the service for it to take effect (env vars are read at boot only).
+Set `DAILY_AI_LIMIT_USER` / `DAILY_AI_LIMIT_IP` in `/etc/majestic/widget.env` on both servers, then restart the service on me-a (`sudo systemctl restart me-widget`). Env vars are read at boot only.
 
 ### "Re-index everything from scratch"
 
 ```bash
-curl -X POST https://chat-rag.majesticescape.in/api/admin/embed-all -H "Authorization: Bearer <admin-jwt>"
+curl -X POST https://support.majesticescape.in/api/admin/embed-all -H "Authorization: Bearer <admin-jwt>"
 ```
 
 ### "Delete a single conversation (GDPR / mistake)"
 
 ```bash
-curl -X DELETE https://chat-rag.majesticescape.in/api/admin/conversations/<convId> -H "Authorization: Bearer <admin-jwt>"
+curl -X DELETE https://support.majesticescape.in/api/admin/conversations/<convId> -H "Authorization: Bearer <admin-jwt>"
 ```
 
 This deletes from `support_chats`, all archive rows, and writes a `delete` row to `support_audit` (named from the admin's record). A banned or demoted admin is refused even with an unexpired token.
@@ -530,14 +529,14 @@ As the conversation owner (or admin):
 ```bash
 # Plain text
 curl -H "Authorization: Bearer <jwt>" \
-     https://chat-rag.majesticescape.in/api/support/conversations/<convId>/transcript
+     https://support.majesticescape.in/api/support/conversations/<convId>/transcript
 
 # JSON
 curl -H "Authorization: Bearer <jwt>" \
-     "https://chat-rag.majesticescape.in/api/support/conversations/<convId>/transcript?format=json"
+     "https://support.majesticescape.in/api/support/conversations/<convId>/transcript?format=json"
 
 # As a guest (no JWT)
-curl "https://chat-rag.majesticescape.in/api/support/conversations/<convId>/transcript?guestSessionId=<id>"
+curl "https://support.majesticescape.in/api/support/conversations/<convId>/transcript?guestSessionId=<id>"
 ```
 
 ### "Add a new admin event"
@@ -565,8 +564,8 @@ curl "https://chat-rag.majesticescape.in/api/support/conversations/<convId>/tran
 ## 13. What to read next
 
 - **Source code, in this order:** [server.ts](server.ts) → [supportSocket.ts](src/lib/supportSocket.ts) → [api/chat/route.ts](src/app/api/chat/route.ts) → [workers/changeStream.ts](src/workers/changeStream.ts) → [embedder.ts](src/lib/embedder.ts).
-- **For deployment:** see [`RAILWAY_DEPLOYMENT.md`](RAILWAY_DEPLOYMENT.md).
-- **For the original architecture decisions / tradeoffs:** the plan file in `~/.claude/plans/`. Reading it explains *why* certain things are the way they are (e.g. why a single Railway container; why two collections for messages; why we don't need Redis yet).
+- **For deployment:** see [`DEPLOYMENT.md`](DEPLOYMENT.md).
+- **For the original architecture decisions / tradeoffs:** the plan file in `~/.claude/plans/`. Reading it explains *why* certain things are the way they are (e.g. why a single always-on process; why two collections for messages; why we don't need Redis yet).
 
 ---
 
