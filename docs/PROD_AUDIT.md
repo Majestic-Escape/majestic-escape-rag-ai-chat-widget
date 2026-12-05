@@ -19,12 +19,13 @@ See [`DEPLOYMENT.md`](../DEPLOYMENT.md) for the production values and where each
 
 | Environment | user.website origin | admin.site origin | Recommended widget URL |
 |---|---|---|---|
-| **Staging / dev** (not running now) | `https://user.me.coderelix.in` | `https://admin.me.coderelix.in` | `https://chat.me.coderelix.in/embed/widget.js` |
+| **Dev** | `https://majestic-escape-dev.duckdns.org` | `https://admin.majestic-escape-dev.duckdns.org` | `https://support.majestic-escape-dev.duckdns.org/embed/widget.js` |
+| **Staging** | `https://majestic-escape-staging.duckdns.org` | `https://admin.majestic-escape-staging.duckdns.org` | `https://support.majestic-escape-staging.duckdns.org/embed/widget.js` |
 | **Production** | `https://majesticescape.in` (+ `www.`) | `https://admin.majesticescape.in` | `https://support.majesticescape.in/embed/widget.js` |
 
-**Architectural recommendation**: run a separate widget copy per environment. Staging breakage then doesn't bleed into prod, and you can check a bundle on staging before promoting it. Today only production runs, as one copy on the Oracle servers. The old staging copies ran on Vercel and Railway.
+**Architectural recommendation**: run a separate widget copy per environment. Staging breakage then doesn't bleed into prod, and you can check a bundle on staging before promoting it. Since 2026-12-06 that is how it runs: dev and staging each have their own copy, and production runs one copy on the Oracle servers. The old staging copies ran on Vercel and Railway.
 
-If forced to share a single widget service, list all four origins in `ALLOWED_ORIGINS`.
+If forced to share a single widget service, list the site and admin origins of every environment it serves in `ALLOWED_ORIGINS`.
 
 ## What the audit looked at
 

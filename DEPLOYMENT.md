@@ -10,9 +10,13 @@ The old staging copies (`user.me.coderelix.in`, `admin.me.coderelix.in` and a st
 
 ## How a change goes live
 
-Every commit pushed to `main` is built (`npm ci && npm run build`) and released automatically within a few minutes by `me-autodeploy`, a timer on me-a. A release goes live only if `/api/health` answers `"ok":true`. If it does not, the previous release stays live. The owner gets an email for every deploy.
+Every commit pushed to `production` is built (`npm ci && npm run build`) and released automatically within a few minutes by `me-autodeploy`, a timer on me-a. A release goes live only if `/api/health` answers `"ok":true`. If it does not, the previous release stays live. The owner gets an email for every deploy. The same timer deploys `development` (the default branch) to dev and `staging` to staging.
 
-To undo a change, revert it on `main`. The revert deploys like any other commit. The ops README explains how to switch back to an older release by hand.
+To ship a change, branch from `development` and open a PR into it. Once merged, it is on dev within minutes. When it works on dev, open a PR from `development` to `staging` and check it on staging. Then open a PR from `staging` to `production`. Never push to `production` directly.
+
+To undo a change, revert it on `production`. The revert deploys like any other commit. The ops README explains how to switch back to an older release by hand.
+
+Dev: https://majestic-escape-dev.duckdns.org. Staging: https://majestic-escape-staging.duckdns.org. For the other apps put `admin.`, `api.`, `chat.` or `support.` in front, for example https://support.majestic-escape-dev.duckdns.org for this service. The site and admin there ask for a login. The test accounts `guest@`, `host@` and `admin@majestic-escape-dev.test` (staging: `@majestic-escape-staging.test`) sign in with that environment's test code. The code works only for `.test` addresses and never on live. Ask the owner for the login and the code. No real email is sent, Razorpay is in test mode, KYC is simulated, photos go to separate test buckets, and each environment has its own database (a copy of live's listings with people's details removed). Details: the ops README, sections "Auto-deploy" and "Dev and staging environments".
 
 ## Settings
 

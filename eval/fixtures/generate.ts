@@ -2,7 +2,7 @@
 // (scripts/verify-rag-backend.ts). Pure: `buildFixtures(today, now)` returns the
 // documents; eval/fixtures/seed.ts writes them into a LOCAL database.
 //
-// Every document is shaped as server.me (origin/cdrx/server/phase-1) writes it —
+// Every document is shaped as server.me (origin/production) writes it —
 // the field lists below were derived from the code that creates each one:
 //   listings      models/ListingProperty.js (schema defaults included)
 //   guest booking controllers/bookingLifecycleController.js createBooking
