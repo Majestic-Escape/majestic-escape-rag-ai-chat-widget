@@ -13,18 +13,18 @@ Ports cannot cause production failure — every service runs in its own containe
 3. `JWT_SECRET` on the widget service — must match `server.me`'s value byte-for-byte, or logged-in users appear anonymous.
 4. `NEXT_PUBLIC_SUPPORT_SOCKET_URL` on the admin console — without it, admins can't connect to the support socket.
 
-See [`RAILWAY_DEPLOYMENT.md § 0`](../RAILWAY_DEPLOYMENT.md) for the full per-environment matrix.
+See [`DEPLOYMENT.md`](../DEPLOYMENT.md) for the production values and where each one is set.
 
 ## Environments the chatbot must support
 
 | Environment | user.website origin | admin.site origin | Recommended widget URL |
 |---|---|---|---|
-| **Staging / dev** | `https://user.me.coderelix.in` | `https://admin.me.coderelix.in` | `https://chat.me.coderelix.in/embed/widget.js` |
-| **Production** | `https://majesticescape.in` (+ `www.`) | `https://admin.majesticescape.in` | `https://chat.majesticescape.in/embed/widget.js` |
+| **Staging / dev** (not running now) | `https://user.me.coderelix.in` | `https://admin.me.coderelix.in` | `https://chat.me.coderelix.in/embed/widget.js` |
+| **Production** | `https://majesticescape.in` (+ `www.`) | `https://admin.majesticescape.in` | `https://support.majesticescape.in/embed/widget.js` |
 
-**Architectural recommendation**: deploy two separate widget services (one Railway instance per environment). The cost is small (~$5/mo extra) and the operational safety is large — staging breakage doesn't bleed into prod, and you can verify a bundle on staging before promoting to prod.
+**Architectural recommendation**: run a separate widget copy per environment. Staging breakage then doesn't bleed into prod, and you can check a bundle on staging before promoting it. Today only production runs, as one copy on the Oracle servers. The old staging copies ran on Vercel and Railway.
 
-If forced to share a single widget service, list all four origins in `ALLOWED_ORIGINS`. Documented as Pattern A in `RAILWAY_DEPLOYMENT.md`.
+If forced to share a single widget service, list all four origins in `ALLOWED_ORIGINS`.
 
 ## What the audit looked at
 
@@ -49,7 +49,7 @@ Grepped for `localhost`, `127.0.0.1`, `192.168`, and `:3003` in:
 3. **Origin of the loading `<script src>`** — auto-derived; this is the prod path
 4. `window.location.origin` — final fallback
 
-When the bundle is loaded from `https://chat.majesticescape.in/embed/widget.js`, derivation #3 returns `https://chat.majesticescape.in` — same origin as the widget service. **No backend-URL env var needed on the consumer side**, by design.
+When the bundle is loaded from `https://support.majesticescape.in/embed/widget.js`, derivation #3 returns `https://support.majesticescape.in`, the same origin as the widget service. **No backend-URL env var needed on the consumer side**, by design.
 
 ### 3. CORS / origin allow-list semantics
 
@@ -70,7 +70,7 @@ When the bundle is loaded from `https://chat.majesticescape.in/embed/widget.js`,
 
 `server.me` uses Mongoose 7 which calls Node's `dns.resolveTxt` to look up Atlas TXT records for the `mongodb+srv://` URI. Some local DNS servers refuse these queries (`EREFUSED`). The widget service uses the modern `mongodb@^6` driver which is more resilient.
 
-**Permanent fix** (already applied locally): converted `server.me/.env` to use the direct `mongodb://host1,host2,host3` form, bypassing SRV lookup. Production deployments on Railway / Vercel / Render don't hit this issue (their resolvers are reliable), but the direct form remains as a backup option if it ever does.
+**Permanent fix** (already applied locally): converted `server.me/.env` to use the direct `mongodb://host1,host2,host3` form, bypassing SRV lookup. The production servers don't hit this issue, but the direct form remains as a backup option if it ever does.
 
 ## Mitigations applied 2026-04-28
 
@@ -86,9 +86,9 @@ So future first-time deploys will get a one-glance diagnostic in DevTools instea
 
 ### M2 — Production + Staging checklist at top of `RAILWAY_DEPLOYMENT.md`
 
-[`RAILWAY_DEPLOYMENT.md § 0`](../RAILWAY_DEPLOYMENT.md) now opens with the full per-environment env-var matrix (staging + prod, all four origins). Operators see it before any other content.
+`RAILWAY_DEPLOYMENT.md § 0` opened with the full per-environment env-var matrix (staging + prod, all four origins). That file was replaced on 2026-12-05 by [`DEPLOYMENT.md`](../DEPLOYMENT.md), which keeps the production values.
 
-### M3 — Smoke-check curls in `RAILWAY_DEPLOYMENT.md § 11`
+### M3 — Smoke-check curls in `RAILWAY_DEPLOYMENT.md § 11` (now in `DEPLOYMENT.md`)
 
 Four `curl` commands the operator runs immediately after changing any env var:
 
@@ -103,7 +103,7 @@ These catch ~80% of CORS/env misconfigurations before any user notices.
 
 These are observed but deferred — none are prod-blocking:
 
-- **Auto-failover between widget service replicas** — single Railway instance is fine for current scale.
+- **Auto-failover between widget service replicas**: a single copy is fine for current scale (production has a manual standby on the second server).
 - **CDN-fronting the bundle** — current `Cache-Control: max-age=300, swr=86400` is sufficient.
 - **`NEXT_PUBLIC_SUPPORT_SOCKET_URL` cleanup in `user.website/.env.local`** — stale post-Phase-A but harmless; not worth a PR.
 - **`majestic-chat` port mismatch (code defaults 3001, doc says 3002)** — pre-existing in that separate repo; not the chatbot's problem.
@@ -115,12 +115,12 @@ Trigger a fresh audit if any of these happen:
 - A new staging or prod origin is added (new branded domain, white-label deployment, etc.)
 - `server.me` rotates `JWT_SECRET`
 - Atlas cluster is migrated (URI format changes)
-- `Next.js` major version bump (might change `next/script` behaviour or the Vercel runtime port assignment)
+- `Next.js` major version bump (might change `next/script` behaviour or the runtime port assignment)
 - Anyone else in the team adds an env var that gets baked into the bundle at build time
 
 ## See also
 
-- [`RAILWAY_DEPLOYMENT.md`](../RAILWAY_DEPLOYMENT.md) — complete deployment guide
+- [`DEPLOYMENT.md`](../DEPLOYMENT.md): how production runs, settings, checks and switches
 - [`ARCHITECTURE.md`](../ARCHITECTURE.md) — what the service does and how it's wired
 - [`CLAUDE.md`](../CLAUDE.md) — Claude Code conventions for this repo
 - [`README.md`](../README.md) — top-level overview + integration snippet

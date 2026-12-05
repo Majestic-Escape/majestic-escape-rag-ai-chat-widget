@@ -1,9 +1,9 @@
 # Majestic Escape — RAG AI Chat Widget
 
 A standalone Next.js 15 service that powers Majestic Escape's RAG chatbot and real-time
-user↔admin support chat. Deployable to Railway as a single always-on container.
+user↔admin support chat. In production it runs as one always-on process on our Oracle servers, at `support.majesticescape.in`.
 
-> **New here?** Start with [`ARCHITECTURE.md`](ARCHITECTURE.md) for a full developer-facing tour of the system. For shipping to production see [`RAILWAY_DEPLOYMENT.md`](RAILWAY_DEPLOYMENT.md). The notes below are a quick reference; the two long docs are the source of truth.
+> **New here?** Start with [`ARCHITECTURE.md`](ARCHITECTURE.md) for a full developer-facing tour of the system. For production (hosting, settings, checks, switches) see [`DEPLOYMENT.md`](DEPLOYMENT.md). The notes below are a quick reference; those two docs are the source of truth.
 
 ## Screenshots
 
@@ -68,14 +68,14 @@ maintenance does not: it writes the `embedding` and `embeddingUpdatedAt` fields 
 
 ```html
 <!-- The bundle auto-mounts a <majestic-chat-widget> custom element -->
-<script src="https://chat.majesticescape.in/embed/widget.js" defer></script>
+<script src="https://support.majesticescape.in/embed/widget.js" defer></script>
 ```
 
 Or, in a Next.js app:
 
 ```tsx
 import Script from "next/script";
-<Script src="https://chat.majesticescape.in/embed/widget.js" strategy="lazyOnload" />
+<Script src="https://support.majesticescape.in/embed/widget.js" strategy="lazyOnload" />
 ```
 
 The bundle reads the user's JWT from `localStorage` (same eTLD+1 partitioning),
@@ -95,15 +95,15 @@ npm run dev
 
 Open `http://localhost:3003/api/health` to verify the service is up. The chat itself is exercised via `user.website` (port 3000) and `admin.site` (port 3001), which connect to this service.
 
-## Deploy to Railway
+## Deploy
 
-See [`RAILWAY_DEPLOYMENT.md`](RAILWAY_DEPLOYMENT.md) for the full step-by-step guide. Short version:
+Production runs on two Oracle Cloud servers in Mumbai (me-a and me-b) behind a free Oracle network load balancer. Caddy on each server handles HTTPS, and this service runs as a systemd service: one live copy on me-a, with a built standby on me-b.
 
-1. Push this repo to a GitHub remote.
-2. Create a new Railway project pointing at the repo.
-3. Set the environment variables listed in [`.env.example`](.env.example) on your Railway service (Variables tab).
-4. Railway runs `npm install && npm run build` and then `npm start`.
-5. Healthcheck is at `/api/health`.
+1. Every commit pushed to `main` is built and released automatically within a few minutes by `me-autodeploy`, a timer on me-a.
+2. A release goes live only if `/api/health` answers `"ok":true`.
+3. Settings and secrets live on the servers in `/etc/majestic/widget.env`, not in this repo. [`.env.example`](.env.example) lists them.
+
+Details, checks and switches: [`DEPLOYMENT.md`](DEPLOYMENT.md). Server setup, rollback and auto-deploy: the private ops repo [majestic-escape-ops, `oracle/`](https://github.com/Majestic-Escape/majestic-escape-ops/tree/main/oracle).
 
 ## Key files
 
@@ -213,5 +213,5 @@ Admin auth is by JWT — anyone whose `userId` or `email` is in `ADMIN_USER_IDS`
 { "ok": true, "db": true, "changeStream": { "isRunning": true, "lastEventTs": "..." } }
 ```
 
-Use as Railway healthcheck.
+The release script and Caddy use it as the health check (they need `"ok":true`).
 
