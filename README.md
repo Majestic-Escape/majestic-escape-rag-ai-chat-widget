@@ -99,9 +99,11 @@ Open `http://localhost:3003/api/health` to verify the service is up. The chat it
 
 Production runs on two Oracle Cloud servers in Mumbai (me-a and me-b) behind a free Oracle network load balancer. Caddy on each server handles HTTPS, and this service runs as a systemd service: one live copy on me-a, with a built standby on me-b.
 
-1. Every commit pushed to `main` is built and released automatically within a few minutes by `me-autodeploy`, a timer on me-a.
+1. Every commit pushed to `production` is built and released automatically within a few minutes by `me-autodeploy`, a timer on me-a.
 2. A release goes live only if `/api/health` answers `"ok":true`.
 3. Settings and secrets live on the servers in `/etc/majestic/widget.env`, not in this repo. [`.env.example`](.env.example) lists them.
+
+Changes reach `production` through PRs: first into `development` (the default branch, deployed to dev at https://support.majestic-escape-dev.duckdns.org), then `staging` (deployed to https://support.majestic-escape-staging.duckdns.org), then `production`. Never push to `production` directly.
 
 Details, checks and switches: [`DEPLOYMENT.md`](DEPLOYMENT.md). Server setup, rollback and auto-deploy: the private ops repo [majestic-escape-ops, `oracle/`](https://github.com/Majestic-Escape/majestic-escape-ops/tree/main/oracle).
 

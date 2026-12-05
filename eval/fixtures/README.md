@@ -32,7 +32,7 @@ Mongoose models (hydration, validation, and a field-by-field comparison with
 what Mongoose itself would store) — no difference, apart from the two listings
 that lack a field on purpose.
 
-| Documents | Derived from (server.me, `origin/cdrx/server/phase-1`) |
+| Documents | Derived from (server.me, `origin/production`) |
 |---|---|
 | `listingproperties` | `models/ListingProperty.js` |
 | guest booking + its nights | `controllers/bookingLifecycleController.js` `createBooking`, `services/inventory.js` `reserveNights` |
