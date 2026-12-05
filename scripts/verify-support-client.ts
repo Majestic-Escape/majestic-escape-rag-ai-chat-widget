@@ -1,10 +1,18 @@
 /**
  * Unit checks for the widget's Support thread rules (src/embed/supportThread.ts):
  * merging a server history without re-keying bubbles, live messages, and the
- * outbox's rejoin / retry decisions. No browser, no server.
+ * outbox's rejoin / retry decisions. No browser and no database: the last
+ * group runs the real useSupportChat hook against a stub /support namespace
+ * on an ephemeral local port.
  *
  *   npm run verify:support-client
  */
+import { createServer } from "http";
+import type { AddressInfo } from "net";
+import { createElement } from "react";
+import { renderToString } from "react-dom/server";
+import { Server as IOServer } from "socket.io";
+import { useSupportChat, type UseSupportChat } from "../src/embed/useSupportChat";
 import {
   GREETING_ID,
   OutboxEntry,
@@ -140,5 +148,83 @@ console.log("newClientMessageId");
   check("5000 ids are unique", new Set(ids).size === ids.length);
 }
 
-console.log(`\n${passed} passed, ${failed} failed`);
-process.exit(failed ? 1 : 0);
+// ─── A refused handshake (the real hook, a stub server) ─────────────────────
+//
+// The browser globals the hook reads (utils.ts), and the tab's
+// visibilitychange listeners so the test can bring the tab back into view.
+const visibility = new Set<() => void>();
+const store = new Map<string, string>();
+const browser: Record<string, unknown> = {
+  window: { MAJESTIC_CHAT_BACKEND: "" },
+  location: { protocol: "http:" },
+  localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) },
+  document: {
+    cookie: "",
+    visibilityState: "visible",
+    addEventListener: (type: string, fn: () => void) => type === "visibilitychange" && visibility.add(fn),
+    removeEventListener: (type: string, fn: () => void) => visibility.delete(fn),
+  },
+};
+for (const [name, value] of Object.entries(browser)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// Handshakes the hook makes when every one is refused with `code`: on its own
+// for 2.5 s (the widget's first reconnect waits 1 s ± 50 %), then the tab
+// comes back into view, then the panel is closed and opened again.
+async function handshakesWhenRefused(code: string | undefined): Promise<number> {
+  const server = createServer();
+  const io = new IOServer(server);
+  let handshakes = 0;
+  io.of("/support").use((_socket, next) => {
+    handshakes++;
+    next(Object.assign(new Error(code ?? "refused"), code ? { data: { code } } : {}));
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  (browser.window as { MAJESTIC_CHAT_BACKEND: string }).MAJESTIC_CHAT_BACKEND = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  // Rendered once on the "server": state updates are inert, but the hook's
+  // refs, callbacks and socket handlers are the real ones.
+  let chat!: UseSupportChat;
+  function Probe() {
+    chat = useSupportChat();
+    return null;
+  }
+  renderToString(createElement(Probe));
+  const quiet = console.error;
+  console.error = () => {}; // the hook logs every retried refusal
+  try {
+    chat.connect();
+    await sleep(2500);
+    for (const fn of [...visibility]) fn();
+    await sleep(600);
+    chat.disconnect();
+    chat.connect();
+    await sleep(1500);
+    chat.disconnect();
+  } finally {
+    console.error = quiet;
+    io.close();
+    server.close();
+  }
+  return handshakes;
+}
+
+async function refusals(): Promise<void> {
+  console.log("refused handshakes");
+  const control = await handshakesWhenRefused(undefined);
+  check("control: a refusal without a code is retried on tab focus and on reopen (3 handshakes)", control === 3, control);
+  for (const code of ["rate_limited", "support_disabled"]) {
+    const n = await handshakesWhenRefused(code);
+    check(`${code}: one handshake, then none (not by itself, not on tab focus, not on reopen)`, n === 1, n);
+  }
+}
+
+refusals().then(
+  () => {
+    console.log(`\n${passed} passed, ${failed} failed`);
+    process.exit(failed ? 1 : 0);
+  },
+  (err) => {
+    console.error(err);
+    process.exit(1);
+  }
+);

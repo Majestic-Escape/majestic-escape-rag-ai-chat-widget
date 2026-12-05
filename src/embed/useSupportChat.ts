@@ -97,14 +97,17 @@ export interface UseSupportChat {
 
 const NOT_CONNECTED = "Not connected to support yet — please wait a moment.";
 const CLOSED = "This conversation has been closed. Start a new one to continue.";
+const RATE_LIMITED = "Too many chats from your network right now. Please reload the page in a few minutes.";
 
 export function useSupportChat(options: UseSupportChatOptions = {}): UseSupportChat {
   const [messages, setMessages] = useState<Message[]>([]);
   const [isConnected, setIsConnected] = useState(false);
   // Admin switched Support off (handshake refused, or the server said so on a
-  // live socket). Terminal for this page load: no reconnect, no new socket.
+  // live socket), or the server refused this network (`rate_limited`: too many
+  // chats from one address). Terminal for this page load: no reconnect, no new socket.
   const [supportDisabled, setSupportDisabled] = useState(false);
-  const supportDisabledRef = useRef(false);
+  const [rateLimited, setRateLimited] = useState(false);
+  const stoppedRef = useRef(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
@@ -251,7 +254,7 @@ export function useSupportChat(options: UseSupportChatOptions = {}): UseSupportC
     // let callers spawn duplicates; combined with the connect/effect render
     // loop that storms the browser with WebSockets until it rejects them all
     // with "Insufficient resources" and the input stays disabled forever.
-    if (socketRef.current || supportDisabledRef.current) return;
+    if (socketRef.current || stoppedRef.current) return;
     setError(null);
 
     const token = getAuthToken();
@@ -311,11 +314,11 @@ export function useSupportChat(options: UseSupportChatOptions = {}): UseSupportC
       setIsConnected(false);
       // "io server disconnect" is the one drop Socket.IO will NOT auto-
       // reconnect from — reconnect manually so the input never stays stuck.
-      if (reason === "io server disconnect" && !supportDisabledRef.current) sock.connect();
+      if (reason === "io server disconnect" && !stoppedRef.current) sock.connect();
     });
 
     const markDisabled = () => {
-      supportDisabledRef.current = true;
+      stoppedRef.current = true;
       setSupportDisabled(true);
       setError(null);
     };
@@ -326,8 +329,13 @@ export function useSupportChat(options: UseSupportChatOptions = {}): UseSupportC
 
     sock.on("connect_error", (err) => {
       if (!live()) return;
-      if ((err as Error & { data?: { code?: string } }).data?.code === "support_disabled") {
-        markDisabled();
+      const code = (err as Error & { data?: { code?: string } }).data?.code;
+      if (code === "support_disabled" || code === "rate_limited") {
+        if (code === "support_disabled") markDisabled();
+        else {
+          stoppedRef.current = true;
+          setRateLimited(true);
+        }
         sock.disconnect(); // the handshake was refused; do not let anything retry it
         return;
       }
@@ -441,7 +449,7 @@ export function useSupportChat(options: UseSupportChatOptions = {}): UseSupportC
     // immediate reconnect rather than waiting out the backoff — otherwise the
     // input sits disabled for several seconds (or longer) after every idle gap.
     const onVisible = () => {
-      if (document.visibilityState === "visible" && socketRef.current && !socketRef.current.connected && !supportDisabledRef.current) {
+      if (document.visibilityState === "visible" && socketRef.current && !socketRef.current.connected && !stoppedRef.current) {
         socketRef.current.connect();
       }
     };
@@ -646,7 +654,8 @@ export function useSupportChat(options: UseSupportChatOptions = {}): UseSupportC
     isConnected,
     supportDisabled,
     isLoading,
-    error,
+    // nothing else this page load does can help, so nothing else may replace it
+    error: rateLimited ? RATE_LIMITED : error,
     status,
     assignedAdminName,
     rating,

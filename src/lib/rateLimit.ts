@@ -1,6 +1,7 @@
 // Simple in-memory sliding-window rate limiter, sized for a single Railway container.
 // Resets on process restart — acceptable for the use case (we're protecting against
 // runaway clients, not committed adversaries).
+import { BlockList, isIP } from "net";
 
 interface Bucket {
   count: number;
@@ -154,4 +155,57 @@ export function tryAcquireLock(name: string): boolean {
 
 export function releaseLock(name: string): void {
   locks.delete(name);
+}
+
+// ─── Limits from the environment, and who is exempt ─────────────────────────
+//
+// Same rules and names as server.me's utils/rateLimit.js. A limit: unset, blank
+// or not a number → the default; 0 turns it off. Exempt: the internal network
+// (loopback, private ranges; IPv4-mapped IPv6 too) and RATE_LIMIT_ALLOW_IPS
+// (comma-separated addresses and CIDRs: the owner's test machines). Env is read
+// on use, never at module scope (CLAUDE.md, "Production runs a precompiled bundle").
+export function envNumber(name: string, fallback: number): number {
+  const raw = process.env[name]?.trim();
+  const value = raw ? Number(raw) : NaN;
+  return Number.isFinite(value) ? value : fallback;
+}
+
+function familyOf(ip: string): "ipv4" | "ipv6" | null {
+  const v = isIP(ip);
+  return v === 4 ? "ipv4" : v === 6 ? "ipv6" : null;
+}
+
+const INTERNAL = new BlockList();
+for (const [address, prefix] of [["127.0.0.0", 8], ["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16]] as const) {
+  INTERNAL.addSubnet(address, prefix, "ipv4");
+}
+INTERNAL.addAddress("::1", "ipv6");
+INTERNAL.addSubnet("fc00::", 7, "ipv6");
+
+// Invalid entries are logged and skipped; this never throws.
+function parseAllowList(text: string): BlockList {
+  const list = new BlockList();
+  for (const entry of text.split(",").map((e) => e.trim()).filter(Boolean)) {
+    const [address, bits, extra] = entry.split("/");
+    const family = familyOf(address);
+    try {
+      if (!family || extra !== undefined || (bits !== undefined && !/^\d{1,3}$/.test(bits))) throw new Error("not an IP or CIDR");
+      if (bits === undefined) list.addAddress(address, family);
+      else list.addSubnet(address, Number(bits), family);
+    } catch {
+      console.error(`[rate-limit] RATE_LIMIT_ALLOW_IPS: ignoring invalid entry "${entry.slice(0, 80)}"`);
+    }
+  }
+  return list;
+}
+
+let allowed: { raw: string; list: BlockList } | null = null;
+
+export function isExemptIp(ip: string): boolean {
+  const family = familyOf(ip);
+  if (!family) return false;
+  if (INTERNAL.check(ip, family)) return true;
+  const raw = process.env.RATE_LIMIT_ALLOW_IPS ?? "";
+  if (allowed?.raw !== raw) allowed = { raw, list: parseAllowList(raw) };
+  return allowed.list.check(ip, family);
 }

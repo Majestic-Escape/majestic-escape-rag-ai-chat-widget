@@ -2,7 +2,7 @@ import { Server as IOServer, Socket, type Namespace } from "socket.io";
 import { ObjectId, type ClientSession, type Collection, type Db, type Document } from "mongodb";
 import clientPromise, { appDbName } from "./mongodb";
 import { verifyToken, AppJwtPayload, resolveIsAdmin } from "./jwt";
-import { checkRateLimit, withKeyLock, createSerialQueue, type SerialQueue } from "./rateLimit";
+import { checkRateLimit, envNumber, isExemptIp, withKeyLock, createSerialQueue, type SerialQueue } from "./rateLimit";
 import { validateUserMessage, redactForLogs, sanitizeText } from "./moderation";
 import { __expireFeatureCache as expireFeature, isFeatureEnabled, peekFeature } from "./featureToggles";
 import { adminStanding, lookupAdminNames, lookupUserNames, personName, type PersonName } from "./supportNames";
@@ -515,6 +515,55 @@ function allowLight(socket: Socket, name: string, limit: number, windowMs: numbe
   return checkRateLimit(`support:light:${socket.id}:${name}`, limit, windowMs).ok;
 }
 
+// ─── Per-network limits ─────────────────────────────────────────────────────
+//
+// Every customer connection costs database reads (its join) and guests make up
+// their own id, so a few scripted sockets could saturate the free database
+// (Atlas M0: 100 operations/s). Per client address: SUPPORT_SOCKETS_PER_IP open
+// customer sockets and SUPPORT_CONNECTS_PER_IP_PER_MINUTE new ones (refused
+// attempts count), refused with data.code "rate_limited". Agents, the internal
+// network and RATE_LIMIT_ALLOW_IPS are never refused.
+const openByIp = new Map<string, number>();
+
+// The address the HTTP routes key on (ipFromHeaders): the first X-Forwarded-For
+// value, which Caddy sets to the real client's. Without the header (a direct
+// connection: local development) the TCP peer.
+function clientIpOf(socket: Socket): string {
+  const xff = socket.handshake.headers["x-forwarded-for"];
+  return (typeof xff === "string" && xff.split(",")[0]!.trim()) || socket.handshake.address;
+}
+
+// Takes one of the address's places for a customer socket, or returns false.
+// Call it with no await between it and next(). The place comes back when the
+// socket disconnects or its connection closes: Socket.IO drops a socket whose
+// client left during the handshake without any "disconnect".
+function admitCustomer(socket: Socket): boolean {
+  const ip = clientIpOf(socket);
+  if (isExemptIp(ip)) return true;
+  const perMinute = envNumber("SUPPORT_CONNECTS_PER_IP_PER_MINUTE", 30);
+  const max = envNumber("SUPPORT_SOCKETS_PER_IP", 10);
+  const open = openByIp.get(ip) ?? 0;
+  if ((perMinute > 0 && !checkRateLimit(`support:connect:${ip}`, perMinute, 60_000).ok) || (max > 0 && open >= max)) {
+    // one line per address per minute, however hard it knocks
+    if (checkRateLimit(`support:refused:${ip}`, 1, 60_000).ok) console.warn(`[support] rate_limited: refusing customer sockets from ${ip} (${open} open)`);
+    return false;
+  }
+  if (socket.conn.readyState !== "open") return true; // already gone; Socket.IO drops it
+  openByIp.set(ip, open + 1);
+  let held = true;
+  const release = () => {
+    if (!held) return;
+    held = false;
+    socket.conn.off("close", release);
+    const left = (openByIp.get(ip) ?? 1) - 1;
+    if (left > 0) openByIp.set(ip, left);
+    else openByIp.delete(ip);
+  };
+  socket.conn.once("close", release);
+  socket.once("disconnect", release);
+  return true;
+}
+
 // ─── Namespace ──────────────────────────────────────────────────────────────
 
 export function mountSupportNamespace(io: IOServer): void {
@@ -555,6 +604,13 @@ export function mountSupportNamespace(io: IOServer): void {
     if (!isAdmin && !(await isFeatureEnabled("support"))) {
       const err = new Error("support_disabled") as Error & { data?: unknown };
       err.data = { code: "support_disabled" };
+      return next(err);
+    }
+    // Per-network limits, last: nothing is awaited between them and next().
+    // Agents are never refused. The widget stops for the page load on this code.
+    if (!isAdmin && !admitCustomer(socket)) {
+      const err = new Error("rate_limited") as Error & { data?: unknown };
+      err.data = { code: "rate_limited" };
       return next(err);
     }
     const proto = typeof auth.proto === "number" && Number.isInteger(auth.proto) ? auth.proto : 1;
@@ -659,9 +715,21 @@ export function mountSupportNamespace(io: IOServer): void {
       }
     );
 
-    // Starts are never dropped: at most one runs and one waits per socket, and
-    // every start gets an answer that reflects the state after it.
-    socket.on("support:start", () => {
+    // Per socket, the customer events that cost database work: past the limit
+    // they get an error ack and run nothing. Agents are never limited (their
+    // console refreshes its inbox with starts, up to one every 3 s).
+    const overLimit = (event: string, envName: string) => {
+      const limit = envNumber(envName, 10);
+      return !ctx.isAdmin && limit > 0 && !allowLight(socket, event, limit, 60_000);
+    };
+
+    // Starts are never dropped below the limit: at most one runs and one waits
+    // per socket, and every start gets an answer that reflects the state after it.
+    socket.on("support:start", (_payload: unknown, ack: unknown) => {
+      if (overLimit("start", "SUPPORT_STARTS_PER_SOCKET_PER_MINUTE")) {
+        ackOf(ack)({ ok: false, error: "Too many requests. Try again in a moment." });
+        return;
+      }
       if (!ctx.isAdmin && !state.firstStartSeen) {
         state.firstStartSeen = true;
         if (state.connectJoin === "ok") return;
@@ -749,7 +817,7 @@ export function mountSupportNamespace(io: IOServer): void {
     socket.on("support:fetch-history", (payload: unknown, ack: unknown) => {
       const reply = ackOf(ack);
       if (!allowLight(socket, "history", 10, 60_000)) {
-        reply({ ok: false, error: "too many requests — try again in a moment" });
+        reply({ ok: false, error: "Too many requests. Try again in a moment." });
         return;
       }
       handleFetchHistory(socket, payload).then(
@@ -769,7 +837,7 @@ export function mountSupportNamespace(io: IOServer): void {
         return;
       }
       if (!allowLight(socket, "admin-more", 30, 60_000)) {
-        reply({ ok: false, error: "too many requests — try again in a moment" });
+        reply({ ok: false, error: "Too many requests. Try again in a moment." });
         return;
       }
       Promise.resolve()
@@ -785,6 +853,10 @@ export function mountSupportNamespace(io: IOServer): void {
 
     socket.on("support:rating-dismissed", (payload: unknown, ack: unknown) => {
       const reply = ackOf(ack);
+      if (overLimit("rating-dismissed", "SUPPORT_RATING_DISMISSALS_PER_SOCKET_PER_MINUTE")) {
+        reply({ ok: false, error: "Too many requests. Try again in a moment." });
+        return;
+      }
       state.queue
         .run(async () => {
           // Only the customer who was asked for the rating can skip it; the
@@ -844,9 +916,9 @@ async function onUserConnect(ns: Namespace, socket: Socket): Promise<void> {
     return;
   }
 
-  // No connect-time rate limit — every page reload, network blip, or tab
-  // switch reconnects the support socket. The per-message limits below are
-  // the real spam guard.
+  // No per-person connect limit here — every page reload, network blip, or tab
+  // switch reconnects the support socket. The handshake's per-network limits
+  // (admitCustomer) and the per-message limits below are the spam guards.
 
   // Sign-in upgrade: once per socket, and only when this browser has guest
   // history to bring along.
