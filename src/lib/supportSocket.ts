@@ -727,7 +727,7 @@ export function mountSupportNamespace(io: IOServer): void {
     // per socket, and every start gets an answer that reflects the state after it.
     socket.on("support:start", (_payload: unknown, ack: unknown) => {
       if (overLimit("start", "SUPPORT_STARTS_PER_SOCKET_PER_MINUTE")) {
-        ackOf(ack)({ ok: false, error: "too many requests — try again in a moment" });
+        ackOf(ack)({ ok: false, error: "Too many requests. Try again in a moment." });
         return;
       }
       if (!ctx.isAdmin && !state.firstStartSeen) {
@@ -817,7 +817,7 @@ export function mountSupportNamespace(io: IOServer): void {
     socket.on("support:fetch-history", (payload: unknown, ack: unknown) => {
       const reply = ackOf(ack);
       if (!allowLight(socket, "history", 10, 60_000)) {
-        reply({ ok: false, error: "too many requests — try again in a moment" });
+        reply({ ok: false, error: "Too many requests. Try again in a moment." });
         return;
       }
       handleFetchHistory(socket, payload).then(
@@ -837,7 +837,7 @@ export function mountSupportNamespace(io: IOServer): void {
         return;
       }
       if (!allowLight(socket, "admin-more", 30, 60_000)) {
-        reply({ ok: false, error: "too many requests — try again in a moment" });
+        reply({ ok: false, error: "Too many requests. Try again in a moment." });
         return;
       }
       Promise.resolve()
@@ -854,7 +854,7 @@ export function mountSupportNamespace(io: IOServer): void {
     socket.on("support:rating-dismissed", (payload: unknown, ack: unknown) => {
       const reply = ackOf(ack);
       if (overLimit("rating-dismissed", "SUPPORT_RATING_DISMISSALS_PER_SOCKET_PER_MINUTE")) {
-        reply({ ok: false, error: "too many requests — try again in a moment" });
+        reply({ ok: false, error: "Too many requests. Try again in a moment." });
         return;
       }
       state.queue
