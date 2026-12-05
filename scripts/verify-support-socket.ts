@@ -67,20 +67,25 @@ function token(payload: Record<string, unknown>, expiresIn: number | string = "1
 interface Conn {
   socket?: ClientSocket;
   refused?: string;
+  // the refusal's data.code (support_disabled, rate_limited)
+  code?: string;
   joined: Promise<any>;
   adminInit: Promise<any>;
   log: { event: string; args: any[] }[];
 }
 
 // Connects; resolves with the socket or with the refusal message. Every event
-// the socket receives is recorded in `log`, in arrival order.
-function connect(auth: unknown, opts: { transports?: string[] } = {}): Promise<Conn> {
+// the socket receives is recorded in `log`, in arrival order. `ip` is sent the
+// way Caddy sends the client's address: as the only X-Forwarded-For value
+// (without it the server sees this process's loopback address).
+function connect(auth: unknown, opts: { transports?: string[]; ip?: string } = {}): Promise<Conn> {
   return new Promise((resolve) => {
     const socket = connectClient(`${url}/support`, {
       auth: auth as Record<string, unknown>,
       transports: (opts.transports as any) ?? ["websocket"],
       reconnection: false,
       forceNew: true,
+      ...(opts.ip ? { extraHeaders: { "x-forwarded-for": opts.ip } } : {}),
     });
     sockets.push(socket);
     const log: Conn["log"] = [];
@@ -88,7 +93,9 @@ function connect(auth: unknown, opts: { transports?: string[] } = {}): Promise<C
     const joined = new Promise<any>((res) => socket.once("support:joined", res));
     const adminInit = new Promise<any>((res) => socket.once("support:admin-init", res));
     socket.once("connect", () => resolve({ socket, joined, adminInit, log }));
-    socket.once("connect_error", (err) => resolve({ refused: err.message, joined, adminInit, log }));
+    socket.once("connect_error", (err: Error & { data?: { code?: string } }) =>
+      resolve({ refused: err.message, code: err.data?.code, joined, adminInit, log })
+    );
   });
 }
 
@@ -1308,6 +1315,177 @@ async function compatLegacy(): Promise<void> {
   check("WS-ORDER-01 same order over the polling transport", pa?.ok === true && seq.indexOf("support:started") < seq.indexOf("support:message") && seq.indexOf("support:message") < seq.lastIndexOf("ack"), seq);
 }
 
+// ─── Abuse limits: per network, per socket ──────────────────────────────────
+
+async function openFrom(ip: string | undefined, n: number, tag: string): Promise<Conn[]> {
+  const conns: Conn[] = [];
+  for (let i = 0; i < n; i++) conns.push(await connect({ guestSessionId: `g_${tag}_${i}`, proto: 2 }, { ip }));
+  return conns;
+}
+
+const brief = (c: Conn) => (c.socket ? "connected" : c.code ?? c.refused);
+const outcome = (conns: Conn[]) => conns.map(brief);
+
+async function limitsNetwork(): Promise<void> {
+  console.log("\nWS-LIMIT-01 per network: 10 open customer sockets, the 11th is refused");
+  const ip = "203.0.113.10";
+  const open = await openFrom(ip, 10, "lim");
+  const eleventh = await connect({ guestSessionId: "g_lim_10", proto: 2 }, { ip });
+  check("WS-LIMIT-01 10 customer sockets from one address are accepted", open.every((c) => !!c.socket), outcome(open));
+  check("WS-LIMIT-01 the 11th is refused with connect_error data.code rate_limited", !eleventh.socket && eleventh.code === "rate_limited", brief(eleventh));
+  const u = await makeUser("Net", "Work");
+  const signedIn = await connect({ token: u.token, proto: 2 }, { ip });
+  check("WS-LIMIT-01 a signed-in customer on that address is refused too", signedIn.code === "rate_limited", brief(signedIn));
+  const agent = await connect({ token: adminToken }, { ip });
+  const init = agent.socket ? await Promise.race([agent.adminInit, sleep(4000)]) : undefined;
+  check("WS-LIMIT-01 an agent on that address is never refused", !!agent.socket && !!init, brief(agent));
+  const neighbour = await connect({ guestSessionId: "g_lim_next", proto: 2 }, { ip: "203.0.113.11" });
+  check("WS-LIMIT-01 another address is unaffected", !!neighbour.socket, brief(neighbour));
+  open[0].socket!.disconnect();
+  await sleep(300);
+  const again = await connect({ guestSessionId: "g_lim_again", proto: 2 }, { ip });
+  check("WS-LIMIT-01 a closed socket gives its place back", !!again.socket, brief(again));
+
+  console.log("\nWS-LIMIT-02 the internal network and RATE_LIMIT_ALLOW_IPS are never limited");
+  process.env.RATE_LIMIT_ALLOW_IPS = " 198.51.100.0/24, 2001:db8::7 ,not-an-ip, 10.0.0.0/99";
+  const logged: string[] = [];
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => logged.push(args.map(String).join(" "));
+  try {
+    const exempt = [undefined, "127.0.0.1", "::1", "::ffff:127.0.0.1", "10.20.1.248", "172.16.5.4", "192.168.1.20", "fd00::5", "198.51.100.77", "2001:db8::7"];
+    for (const addr of exempt) {
+      const conns = await openFrom(addr, 12, "ex");
+      check(`WS-LIMIT-02 ${addr ?? "no X-Forwarded-For (loopback peer)"}: 12 open sockets, none refused`, conns.every((c) => !!c.socket), outcome(conns));
+      for (const c of conns) c.socket?.disconnect();
+    }
+    let accepted = 0;
+    for (let i = 0; i < 31; i++) {
+      const c = await connect({ guestSessionId: `g_exr_${i}`, proto: 2 }, { ip: "198.51.100.77" });
+      if (c.socket) accepted++;
+      c.socket?.disconnect();
+    }
+    check("WS-LIMIT-02 an allowed address has no per-minute limit either (31 connections)", accepted === 31, accepted);
+  } finally {
+    console.error = originalError;
+  }
+  check(
+    "WS-LIMIT-02 invalid RATE_LIMIT_ALLOW_IPS entries are skipped and logged",
+    logged.some((l) => l.includes("RATE_LIMIT_ALLOW_IPS") && l.includes("not-an-ip")) && logged.some((l) => l.includes("10.0.0.0/99")),
+    logged
+  );
+  const outside = await openFrom("198.51.101.1", 11, "out");
+  check(
+    "WS-LIMIT-02 an address outside the allowed range is still limited",
+    outside.slice(0, 10).every((c) => !!c.socket) && outside[10].code === "rate_limited",
+    outcome(outside)
+  );
+  process.env.RATE_LIMIT_ALLOW_IPS = "";
+
+  console.log("\nWS-LIMIT-03 per network: 30 new connections a minute");
+  const ip3 = "203.0.113.30";
+  let accepted = 0;
+  for (let i = 0; i < 30; i++) {
+    const c = await connect({ guestSessionId: `g_rate_${i}`, proto: 2 }, { ip: ip3 });
+    if (c.socket) accepted++;
+    c.socket?.disconnect();
+  }
+  const over = await connect({ guestSessionId: "g_rate_30", proto: 2 }, { ip: ip3 });
+  check("WS-LIMIT-03 30 connections in a minute are accepted (one open at a time)", accepted === 30, accepted);
+  check("WS-LIMIT-03 the 31st inside the minute is refused (rate_limited) with none open", over.code === "rate_limited", brief(over));
+  const agent3 = await connect({ token: adminToken }, { ip: ip3 });
+  check("WS-LIMIT-03 an agent on that address still connects", !!agent3.socket, brief(agent3));
+  const realNow = Date.now;
+  Date.now = () => realNow() + 61_000;
+  try {
+    const later = await connect({ guestSessionId: "g_rate_later", proto: 2 }, { ip: ip3 });
+    check("WS-LIMIT-03 a minute later the address connects again", !!later.socket && !!(await joinedOf(later)), brief(later));
+  } finally {
+    Date.now = realNow;
+  }
+
+  console.log("\nWS-LIMIT-06 a client that leaves during the handshake takes no place");
+  const ip6 = "203.0.113.60";
+  const { __expireFeatureCache } = await import("../src/lib/featureToggles");
+  const paused = gate();
+  let reached = false;
+  hook({ method: "findOne", collection: "settings", before: async () => {
+    reached = true;
+    await paused.wait; // well inside the read's 2.5 s bound
+  } });
+  __expireFeatureCache("support");
+  const leaving = connectClient(`${url}/support`, {
+    auth: { guestSessionId: "g_leaving", proto: 2 },
+    transports: ["websocket"],
+    reconnection: false,
+    forceNew: true,
+    extraHeaders: { "x-forwarded-for": ip6 },
+  });
+  sockets.push(leaving);
+  await until(() => reached, 3000);
+  leaving.disconnect();
+  await sleep(200);
+  paused.open();
+  clearHooks();
+  await sleep(200);
+  const after = await openFrom(ip6, 10, "left");
+  check("WS-LIMIT-06 the address still opens 10 sockets afterwards", reached && after.every((c) => !!c.socket), { reached, after: outcome(after) });
+}
+
+async function limitsSocket(): Promise<void> {
+  console.log("\nWS-LIMIT-04 per socket: 10 support:start a minute; more are refused and run nothing");
+  const u = await makeUser("Stella", "Start");
+  const c = await customer(u);
+  await joinedOf(c);
+  let reads = 0;
+  hook({ method: "findOne", collection: "support_chats", match: (args) => String(args[0]?.userId) === String(u.id), before: async () => void reads++, times: 1_000 });
+  let joins = 0;
+  c.socket!.on("support:joined", () => joins++);
+  const errors: unknown[] = [];
+  for (let i = 0; i < 10; i++) {
+    const before = joins;
+    c.socket!.emit("support:start", {}, (r: unknown) => errors.push(r));
+    // the first start is answered by the connection's own join; each later one runs a join
+    if (i > 0) await until(() => joins > before, 3000);
+  }
+  const joinsAt10 = joins;
+  const readsAt10 = reads;
+  const eleventh = await emitAck(c.socket!, "support:start", {}, 1500);
+  await sleep(700);
+  check("WS-LIMIT-04 10 starts in a minute are all answered", errors.length === 0 && joinsAt10 === 9 && readsAt10 === 9, { joinsAt10, readsAt10, errors });
+  check(
+    "WS-LIMIT-04 the 11th is answered with an error and runs nothing (no join, no read)",
+    eleventh?.ok === false && typeof eleventh?.error === "string" && joins === joinsAt10 && reads === readsAt10,
+    { eleventh, joins, reads }
+  );
+  clearHooks();
+  const tab = await customer(u);
+  await joinedOf(tab);
+  const tabJoin = nextEvent(tab.socket!, "support:joined", 3000);
+  tab.socket!.emit("support:start", {});
+  tab.socket!.emit("support:start", {});
+  check("WS-LIMIT-04 the limit is per socket: the same customer's other tab still starts", !!(await tabJoin));
+  const agent = await adminConn();
+  let inits = 0;
+  agent.socket!.on("support:admin-init", () => inits++);
+  for (let i = 0; i < 12; i++) {
+    const before = inits;
+    agent.socket!.emit("support:start");
+    await until(() => inits > before, 3000);
+  }
+  check("WS-LIMIT-04 an agent's starts (the console's inbox refresh) are never limited: 12 in a row", inits === 12, inits);
+
+  console.log("\nWS-LIMIT-05 per socket: 10 support:rating-dismissed a minute");
+  const r = await makeUser("Rhea", "Skip");
+  const { c: rc, id } = await startConversation(r);
+  const acks: any[] = [];
+  for (let i = 0; i < 10; i++) acks.push(await emitAck(rc.socket!, "support:rating-dismissed", { conversationId: id }));
+  await chatsColl().updateOne({ _id: new ObjectId(id) }, { $set: { ratingDismissedAt: null } });
+  const extra = await emitAck(rc.socket!, "support:rating-dismissed", { conversationId: id });
+  const doc = await chatsColl().findOne({ _id: new ObjectId(id) });
+  check("WS-LIMIT-05 10 dismissals in a minute are written", acks.every((a) => a?.ok === true), acks);
+  check("WS-LIMIT-05 the 11th is answered with an error and writes nothing", extra?.ok === false && doc?.ratingDismissedAt === null, { extra, at: doc?.ratingDismissedAt });
+}
+
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
@@ -1359,6 +1537,8 @@ async function main(): Promise<void> {
     ["time", timeouts],
     ["archive", archiveFailure],
     ["compat", compatLegacy],
+    ["limits-net", limitsNetwork],
+    ["limits-socket", limitsSocket],
   ];
   try {
     await seedAdmins();

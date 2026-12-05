@@ -217,6 +217,8 @@ A client connects to the `/support` Socket.IO namespace with:
 
 A socket with neither a usable token nor a usable guest id is refused. Every event payload is validated for shape before use (24-hex ids, text ≤ 2000, `clientMessageId` ≤ 64 of `[A-Za-z0-9_-]`, integer stars 1–5, comment ≤ 500, ack must be a function); anything else is an error ack or a no-op, never a database effect.
 
+**Per-network limits.** Every customer connection costs database reads (its join) and a guest makes up its own id, so a few bot sockets could saturate the free Atlas M0 (100 ops/s). A customer socket (JWT or guest) is refused with `connect_error` `data.code = "rate_limited"` when its address already has `SUPPORT_SOCKETS_PER_IP` (10) customer sockets open, or has made `SUPPORT_CONNECTS_PER_IP_PER_MINUTE` (30) attempts this minute (refused attempts count). The address is the first `X-Forwarded-For` value, like the HTTP limits (Caddy replaces whatever the client sent); without the header, the TCP peer. Agents, loopback and private addresses, and `RATE_LIMIT_ALLOW_IPS` (server.me's name and format) are never refused; 0 turns a limit off. The check is the handshake's last step (nothing awaited after it), and the place comes back when the socket disconnects or its connection closes (Socket.IO drops a socket whose client left mid-handshake without a `disconnect`).
+
 ### What is "admin"?
 
 A connection is treated as admin if any of the following match the JWT:
@@ -279,12 +281,13 @@ Old bundles and conversations created before this change keep working: a convers
 
 ### Ordering, idempotency and limits
 
-- **Per socket, in order.** A socket's lifecycle events (join, start, message, admin actions, rating) run one at a time in a bounded queue (≤ 32 waiting; a task that waited > 15 s is dropped unstarted with an error ack). Starts are never dropped — at most one runs and one waits, and every start is answered. The connection-time join answers the client's first `support:start`.
+- **Per socket, in order.** A socket's lifecycle events (join, start, message, admin actions, rating) run one at a time in a bounded queue (≤ 32 waiting; a task that waited > 15 s is dropped unstarted with an error ack). Starts are never dropped below the per-socket limit — at most one runs and one waits, and every start is answered. The connection-time join answers the client's first `support:start`.
 - **Locks.** The identity lock and the guest lock are held until the holder's database work settles (never released on a timer); work under a lock uses `maxTimeMS` 5000; a waiter gives up after 10 s with "busy — try again".
 - **Conditional writes.** Every write carries ownership and expected state in its filter (customer append: owner and not resolved; assign: CAS on the previous assignee; resolve: not resolved; reopen: resolved; rate: owner and resolved; rating-dismissed: owner). Zero matches → an explicit error, nothing written.
 - **Commit order.** Each mutation increments `rev` in the same atomic update; messages carry `seq` (= that `rev`) and customer messages a running `userIdx`. Admin events and rows carry `rev` plus absolute state, so the inbox keeps the highest `rev` and never counts on its own. Unread = `userMsgs − readUserIdx.admin`, exact past the 500-message ring. Admin read receipts send `{seq, messageId}`; the server accepts them only if that message is in this conversation and advances with `$max` (a late, older receipt can't restore unread).
 - **Dedupe window.** `clientMessageId` is checked inside the append's filter. Every append to a conversation — customer, agent, system, auto — is capped at 120 per minute per conversation, so the 500-message ring always holds at least the last 2 minutes: a resend with the same id within 2 minutes is answered with the original (`duplicate: true`, no broadcast, no unread, no auto-ack); the same id with different text is refused.
 - **Light events.** `support:typing` only into a room the socket is in (no DB read), 10 per 10 s; `support:read` 30/min; `support:fetch-history` 10/min; `support:admin-more` 30/min.
+- **Per-socket abuse limits.** A customer socket may send `support:start` and `support:rating-dismissed` 10 times a minute each (`SUPPORT_STARTS_PER_SOCKET_PER_MINUTE`, `SUPPORT_RATING_DISMISSALS_PER_SOCKET_PER_MINUTE`); past that each one is answered with an error ack (if it has one) and runs nothing. Agents are never limited: the console refreshes its inbox with starts, up to one every 3 s.
 - **History.** `support:fetch-history` authorises in the read's own filter, joins the room, then reads — never joins first.
 
 ### Where every message is stored
@@ -315,12 +318,13 @@ The client renders these as **regular agent bubbles** — `toLocal()` maps `{fro
 - Joins and starts merge the server history into the thread (`mergeInto` in [`src/embed/supportThread.ts`](src/embed/supportThread.ts)): bubbles on screen keep their React key, so an echo never re-fades its bubble.
 - Outbox (≤ 20): a send with no answer in 10 s (or a dropped connection) becomes "Delivery not confirmed"; after a reconnect it is resent automatically **once**, with the same id, only within 2 minutes of the first send, only into the conversation it targeted (a draft message only into a draft), and only if the rejoin's history lacks it. A refusal returns the text to the message box when it is empty, otherwise the bubble shows "Not sent · Retry · Remove". A manual retry the server can no longer deduplicate asks "This may already have been delivered" first and goes as a new message.
 - "Start fresh" is hidden in Support until the customer has written something, and warns when messages are still unconfirmed.
+- A `rate_limited` handshake refusal is terminal for the page load, like `support_disabled` (no reconnect, not on tab focus, not on reopen); the panel says to reload in a few minutes.
 
 ### Socket events at a glance
 
 | Event | Direction | Payload | Purpose |
 |---|---|---|---|
-| `support:start` | client → server | `{}` | (re)load the customer's state; answered with `support:joined` |
+| `support:start` | client → server | `{}`; ack only on refusal: `{ok:false, error}` past 10/min per customer socket | (re)load the customer's state; answered with `support:joined` |
 | `support:joined` | server → client | `{conversationId \| null, history, status \| null, assignedAdminId, assignedAdminName, rating, awaitingRating}` | state on connect / start; `conversationId: null` = draft (proto 2) |
 | `support:started` | server → customer's sockets | `{conversationId, status, assignedAdminId, assignedAdminName, history}` | the customer's conversation now exists (sent before the first message's echo) |
 | `support:message` | client → server / server → room | in: `{conversationId \| null, text, clientMessageId?}`; ack `{ok, conversationId, messageId, duplicate?}` or `{ok:false, error}` | new message (`null` from a draft creates the conversation) |
@@ -328,7 +332,7 @@ The client renders these as **regular agent bubbles** — `toLocal()` maps `{fro
 | `support:read` | client → server | customer: `{conversationId}`; admin: `{conversationId, seq, messageId}` (legacy `lastMessageId`) | mark read (ownership / message validated in the write) |
 | `support:assign` / `support:resolve` / `support:reopen` | admin → server | `{conversationId}` (ack `{ok}`) | take / close / re-open (reopen is refused while the customer has another open conversation) |
 | `support:rate` | customer → server | `{conversationId, stars, comment?}` (ack) | rating, only while resolved |
-| `support:rating-dismissed` | customer → server | `{conversationId}` (ack `{ok}`) | skip the rating prompt (owner only) |
+| `support:rating-dismissed` | customer → server | `{conversationId}` (ack `{ok}`) | skip the rating prompt (owner only; 10/min per socket) |
 | `support:status` | server → room + identity | `{conversationId, status, assignedAdminId?, assignedAdminName?}` | lifecycle change |
 | `support:rated` | server → room | `{conversationId, rating}` | rating recorded |
 | `support:admin-init` | server → admin | `{conversations: Row[], hasMore, openCount}` | first inbox page (50, conversations with a human message, newest first) |
