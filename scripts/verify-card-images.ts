@@ -42,4 +42,17 @@ check("a variant URL given back maps to the same family (no /v1/w320.webp/v1/...
   const once = variantUrl(v.src, 320)!;
   assert.equal(variantUrl(once, 640), variantUrl(v.src, 640));
 });
+check("R2 (2026-12): media-host links and our Space's links give media-host variants; others and look-alikes do not", () => {
+  const key = "listings/64f1c2a3b4c5d6e7f8a9b0c1/0b1e0c1a-1111-4222-8333-444455556666-Villa-Front.jpg";
+  const media = `https://media.majesticescape.in/${key}`;
+  for (const src of [media, `https://majestic-escape-host-properties.blr1.digitaloceanspaces.com/${key}`, `https://majestic-escape-host-properties.blr1.cdn.digitaloceanspaces.com/${key}`]) {
+    assert.equal(variantUrl(src, 300), `${media}/v1/w320.webp`, src);
+  }
+  assert.deepEqual(cardImage(media, 288), { src: `${media}/v1/w320.webp`, srcSet: `${media}/v1/w320.webp 1x, ${media}/v1/w640.webp 2x` });
+  const other = `https://majesticescape.blr1.cdn.digitaloceanspaces.com/${key}`;
+  assert.equal(variantUrl(other, 300), `${other}/v1/w320.webp`, "another Space stays on its own CDN");
+  for (const src of [`https://media.majesticescape.in.evil.com/${key}`, `http://media.majesticescape.in/${key}`, `https://media.majesticescape.in:8443/${key}`, `https://u@media.majesticescape.in/${key}`, `https://media.majesticescape.in/${key}?x=1`]) {
+    assert.equal(variantUrl(src, 300), null, src);
+  }
+});
 console.log(`${passed} checks passed`);
